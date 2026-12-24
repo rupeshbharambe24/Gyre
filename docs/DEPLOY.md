@@ -46,7 +46,7 @@ can put live and get value from today.
      a durable service.
    - A small VPS if you ever have one. (There is **no free UDP host** anywhere — but the Shield is TCP,
      so that constraint doesn't bite here; it only blocks the QUIC mixer.)
-2. **Rust** (stable, MSRV 1.85) to build, or copy a release binary to the host.
+2. **Rust** (stable, MSRV 1.88) to build, or copy a release binary to the host.
 
 ---
 

@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/rupeshbharambe24/Gyre/actions/workflows/ci.yml/badge.svg)](https://github.com/rupeshbharambe24/Gyre/actions/workflows/ci.yml)
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
-![Rust](https://img.shields.io/badge/rust-1.85%2B-orange.svg)
+![Rust](https://img.shields.io/badge/rust-1.88%2B-orange.svg)
 ![crates](https://img.shields.io/badge/crates-15-informational.svg)
 ![tests](https://img.shields.io/badge/tests-225%20green-brightgreen.svg)
 ![status](https://img.shields.io/badge/status-experimental-red.svg)
@@ -43,7 +43,7 @@ directions:
   moving-target-defense ingress hopping, proof-of-work admission, capability tokens).
 
 The workspace is a Cargo workspace of **15 crates, 225 tests, all green** (edition
-2021, MSRV `rust-version = 1.85`, MIT). Crates fall into layers by role:
+2021, MSRV `rust-version = 1.88`, MIT). Crates fall into layers by role:
 
 | Layer | Crates | Tests |
 |---|---|---|

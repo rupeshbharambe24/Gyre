@@ -76,11 +76,11 @@ body:
     attributes:
       label: Environment
       description: |
-        Your OS and `rustc` version. Note the MSRV (rust-version) is **1.85** on the stable toolchain.
+        Your OS and `rustc` version. Note the MSRV (rust-version) is **1.88** on the stable toolchain.
       placeholder: |
         OS: macOS 15.5 (arm64)
-        rustc: 1.85.0 (stable)
-        cargo: 1.85.0
+        rustc: 1.88.0 (stable)
+        cargo: 1.88.0
       render: text
     validations:
       required: true

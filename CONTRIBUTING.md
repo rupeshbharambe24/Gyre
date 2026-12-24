@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/rupeshbharambe24/Gyre/actions/workflows/ci.yml/badge.svg)](https://github.com/rupeshbharambe24/Gyre/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![MSRV](https://img.shields.io/badge/rustc-1.85%2B-orange.svg)](Cargo.toml)
+[![MSRV](https://img.shields.io/badge/rustc-1.88%2B-orange.svg)](Cargo.toml)
 [![Crates](https://img.shields.io/badge/crates-15-blue.svg)](#the-workspace-at-a-glance)
 [![Tests](https://img.shields.io/badge/tests-225%20green-brightgreen.svg)](#the-workspace-at-a-glance)
 [![Status](https://img.shields.io/badge/status-experimental-yellow.svg)](#project-ethos)
@@ -124,7 +124,7 @@ See [Documentation changes](#documentation-changes) for keeping them consistent.
 
 You need a **stable Rust** toolchain installed via [`rustup`](https://rustup.rs/).
 
-- **MSRV (`rust-version`): 1.85**, edition 2021.
+- **MSRV (`rust-version`): 1.88**, edition 2021. The opt-in `equix` feature needs 1.91.
 - The repo **pins its toolchain** in [`rust-toolchain.toml`](rust-toolchain.toml). When
   you run any `cargo` command inside the repo, `rustup` reads that file and
   automatically selects the `stable` channel with the `rustfmt` and `clippy`

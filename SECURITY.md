@@ -2,7 +2,7 @@
 
 ![Status](https://img.shields.io/badge/status-experimental-orange.svg)
 ![Audit](https://img.shields.io/badge/audit-none-red.svg)
-![MSRV](https://img.shields.io/badge/rustc-1.85%2B-blue.svg)
+![MSRV](https://img.shields.io/badge/rustc-1.88%2B-blue.svg)
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
 
 This document is the most important one in the repository, because trust is the

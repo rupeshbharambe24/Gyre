@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/rupeshbharambe24/Gyre/actions/workflows/ci.yml/badge.svg)](https://github.com/rupeshbharambe24/Gyre/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-![Rust: 1.85+](https://img.shields.io/badge/rust-1.85%2B-orange.svg)
+![Rust: 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange.svg)
 ![Crates: 15](https://img.shields.io/badge/crates-15-informational.svg)
 ![Tests: 225 passing](https://img.shields.io/badge/tests-225%20passing-brightgreen.svg)
 ![Status: experimental](https://img.shields.io/badge/status-experimental-red.svg)
@@ -214,7 +214,7 @@ inbound address**.
 
 ## Quickstart
 
-Requires a stable Rust toolchain (MSRV **1.85**). Everything below runs offline.
+Requires a stable Rust toolchain (MSRV **1.88**). Everything below runs offline.
 
 ```bash
 # Build the whole workspace
