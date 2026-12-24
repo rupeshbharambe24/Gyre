@@ -168,6 +168,8 @@ impl Latency {
 pub struct Outcome {
     /// Real flows simulated.
     pub n_flows: usize,
+    /// Real packets sent across all flows, excluding cover. Fixed by the scenario and seed.
+    pub real_packets: usize,
     /// Flows the observer saw *both* ends of — the only ones it can even try to link.
     pub correlatable: usize,
     /// `correlatable / n_flows`.
@@ -451,6 +453,7 @@ pub fn run(scn: &Scenario) -> Outcome {
     let payload_bytes = real_packets * PAYLOAD.len();
     Outcome {
         n_flows,
+        real_packets,
         correlatable: linkable.len(),
         coverage,
         accuracy_optimal,

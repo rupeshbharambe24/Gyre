@@ -193,12 +193,14 @@ fn mixed_traffic_is_a_valid_and_distinct_crowd() {
         "accuracy must stay a probability, got {}",
         mixed.accuracy_optimal
     );
-    // Heterogeneous pacing/sizes change the observable timing, so the measured result must
-    // move — a mix that produced the identical number would mean the profiles never applied.
-    assert!(
-        (mixed.overhead_ratio - uniform.overhead_ratio).abs() > 1e-9
-            || (mixed.accuracy_optimal - uniform.accuracy_optimal).abs() > 1e-9,
-        "mixed traffic must measurably differ from uniform"
+    // The profiles must actually apply. Packet counts are the signal to check: they follow
+    // from the scenario seed alone. Accuracy does not work here — it moves in steps of 1/24
+    // and mixing delays come from the OS RNG, so two different crowds can score the same —
+    // and overhead is a per-packet ratio, identical for every crowd without cover traffic.
+    assert_eq!(uniform.real_packets, 24 * 3);
+    assert_ne!(
+        mixed.real_packets, uniform.real_packets,
+        "mixed traffic must draw per-flow profiles, not the uniform block"
     );
 }
 
