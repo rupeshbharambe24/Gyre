@@ -49,7 +49,7 @@ the current tip of `main`. If you are running anything older, the fix is to upda
 | Version            | Supported          | Notes                                                   |
 | ------------------ | ------------------ | ------------------------------------------------------- |
 | `main` (latest)    | :white_check_mark: | The only supported target. Fixes land here.             |
-| Any tagged release | :x:                | None exist yet; there is nothing to support.            |
+| Any tagged release | :x:                | `v0.1.0` is a snapshot; fixes land on `main` only.      |
 | Any earlier commit | :x:                | Not supported. Update to latest `main`.                 |
 
 > [!NOTE]

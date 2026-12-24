@@ -4,7 +4,7 @@
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
 ![Rust](https://img.shields.io/badge/rust-1.85%2B-orange.svg)
 ![crates](https://img.shields.io/badge/crates-15-informational.svg)
-![tests](https://img.shields.io/badge/tests-171%20green-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-225%20green-brightgreen.svg)
 ![status](https://img.shields.io/badge/status-experimental-red.svg)
 
 This document describes **how the code is organized** — the workspace, the crate
@@ -42,20 +42,20 @@ directions:
 - **Inbound rotor** — hides and gates a *system* (rendezvous origin-hiding,
   moving-target-defense ingress hopping, proof-of-work admission, capability tokens).
 
-The workspace is a Cargo workspace of **15 crates, 171 tests, all green** (edition
+The workspace is a Cargo workspace of **15 crates, 225 tests, all green** (edition
 2021, MSRV `rust-version = 1.85`, MIT). Crates fall into layers by role:
 
 | Layer | Crates | Tests |
 |---|---|---|
 | Foundational (lib-only) | `gyre-common`, `gyre-sphinx`, `gyre-fec` | 3 · 11 · 9 |
-| Transport (lib-only) | `gyre-net` | 14 |
+| Transport (lib-only) | `gyre-net` | 18 |
 | Outbound demo & tests | `gyre-node` | 2 |
 | Measurement — the GATE | `gyre-adversary` | 4 |
-| Inbound rotor | `gyre-shield` | 42 |
-| Orthogonal hardening | `gyre-obfs`, `gyre-endpoint`, `gyre-directory`, `gyre-pir`, `gyre-stego` | 9 · 8 · 10 · 6 · 10 |
+| Inbound rotor | `gyre-shield` | 73 |
+| Orthogonal hardening | `gyre-obfs`, `gyre-endpoint`, `gyre-directory`, `gyre-pir`, `gyre-stego` | 9 · 8 · 22 · 6 · 10 |
 | Crowd / incentive | `gyre-crowd` | 8 |
-| Simulation / measurement | `gyre-sim` | 19 |
-| Standalone binaries | `gyre-cli` | 4 |
+| Simulation / measurement | `gyre-sim` | 23 |
+| Standalone binaries | `gyre-cli` | 19 |
 
 ### Dependency graph
 
@@ -216,9 +216,10 @@ Honest ceilings:
 - **PoW re-prices, it does not beat a resourced adversary**: a botnet or ASIC farm
   outcomputes mobile clients; `difficulty_for_load` only raises the asymmetry.
 - **Tokens are an unaudited prototype**: the capability token in `gyre-shield::token`
-  is a hand-assembled VOPRF (RFC 9497 shape) on `curve25519-dalek` primitives. The
-  primitives are audited; the *construction* is not. Its unlinkability must be reviewed
-  before anyone relies on it.
+  uses the maintained `voprf` crate (RFC 9497, `ristretto255-SHA512`). Neither that crate nor
+  Gyre's integration around it (key pinning, single-use set, rotation) has been audited, and
+  the `gyre-rendezvous` daemon does not enable the token path yet. Its unlinkability must be
+  reviewed before anyone relies on it.
 
 ---
 
@@ -274,12 +275,10 @@ networked, chosen so that mixing and multipath could be built on a real async
 substrate.
 
 > [!NOTE]
-> The **QUIC/MASQUE transport swap (milestone S5) is deferred** — it is the *only*
-> deferred item in the roadmap. Per-circuit streams and censorship-resistant framing
-> are worthwhile plumbing, but they are low-value / high-risk to swap now and have
-> **no bearing on the anonymity properties**, which live in the onion and the mixing.
-> `gyre-net` is written against a small surface precisely so that swap stays
-> contained. See [`ROADMAP.md`](ROADMAP.md).
+> **QUIC (milestone S5) exists as a library, not as a wired transport.** `gyre_net::quic`
+> is tested, including consensus-pinned relay certificates, but every shipped binary is
+> TCP-only. **MASQUE is not implemented.** Neither has any bearing on the anonymity
+> properties, which live in the onion and the mixing. See [`ROADMAP.md`](ROADMAP.md).
 
 ---
 

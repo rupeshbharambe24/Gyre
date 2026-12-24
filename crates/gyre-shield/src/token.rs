@@ -40,9 +40,9 @@
 //!
 //! # What still needs review
 //!
-//! The *construction* is now an audited library, but this **integration** is not audited:
-//! key handling, the spent set, rotation policy, and the pinning path are Gyre's code. See
-//! `docs/AUDIT.md`.
+//! The *construction* is now an upstream library, but nothing here is audited: `voprf` has no
+//! published audit, and this **integration** — key handling, the spent set, rotation policy,
+//! and the pinning path — is Gyre's own unreviewed code. See `docs/AUDIT.md`.
 
 use std::collections::HashSet;
 use std::time::Duration;

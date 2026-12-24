@@ -200,7 +200,9 @@ inbound address**.
   puzzle** (finding F14, fixed), so one unit of work authorizes at most one token. A client
   that paid once redeems
   a token to skip the PoW, and the issuer — which only ever saw a random *blinded* point —
-  cannot link redemption to issuance. Single-use; double-spend rejected. The issuer must
+  cannot link redemption to issuance. Single-use; double-spend rejected. **Library-only
+  today:** the relay's token path is tested, but the `gyre-rendezvous` daemon does not enable
+  it yet. The issuer must
   attach a **DLEQ proof** that it used its published key, and the client pins that key from
   the **threshold-signed consensus** — without both, a malicious issuer deanonymises every
   client by handing out a different key each time. That was a real, reproduced flaw in an
@@ -283,25 +285,25 @@ Fifteen crates, 225 tests passing, all green.
 | Crate | Purpose | Tests |
 |---|---|:--:|
 | `gyre-common` | Shared constants & types (`FlowClass`, `DEFAULT_HOPS = 3`) | 3 |
-| `gyre-sphinx` | Typed wrapper over the `sphinx-packet` mix-packet format | 5 |
-| `gyre-fec` | Reed–Solomon erasure coding: fragment a message, reassemble any `m` | 4 |
-| `gyre-net` | Async transport (TCP + QUIC), directory, relay server, mixing, cover traffic | 14 |
+| `gyre-sphinx` | Typed wrapper over the `sphinx-packet` mix-packet format | 11 |
+| `gyre-fec` | Reed–Solomon erasure coding: fragment a message, reassemble any `m` | 9 |
+| `gyre-net` | Async transport (TCP + QUIC), directory, relay server, mixing, cover traffic | 18 |
 | `gyre-node` | Demo binary: spin up a testnet + integration tests (lanes, multipath) | 2 |
 | `gyre-adversary` | **The GATE:** partial-observer timing-correlation harness + verdict | 4 |
-| `gyre-shield` | Inbound rotor: MTD hopping, PoW admission, rendezvous, capability tokens | 42 |
-| `gyre-obfs` | Pluggable-transport framework + transports + an entropy meter | 4 |
-| `gyre-endpoint` | Endpoint hardening: forward-secret ratchet, personas, uniform fingerprint | 3 |
-| `gyre-directory` | Threshold-signed consensus, typed network params, equivocation detection | 21 |
-| `gyre-pir` | Private directory retrieval: 2-server IT-PIR (default is full download) | 3 |
-| `gyre-stego` | Deniability: LSB steganography (situational; honest limits) | 4 |
+| `gyre-shield` | Inbound rotor: MTD hopping, PoW admission, rendezvous, capability tokens | 73 |
+| `gyre-obfs` | Pluggable-transport framework + transports + an entropy meter | 9 |
+| `gyre-endpoint` | Endpoint hardening: forward-secret ratchet, personas, uniform fingerprint | 8 |
+| `gyre-directory` | Threshold-signed consensus, typed network params, equivocation detection | 22 |
+| `gyre-pir` | Private directory retrieval: 2-server IT-PIR (default is full download) | 6 |
+| `gyre-stego` | Deniability: LSB steganography (situational; honest limits) | 10 |
 | `gyre-crowd` | P4: k-anonymity admission governor + staking Sybil-pricing model | 8 |
-| `gyre-sim` | Simulation harness: real code over a modelled network + an **optimal** correlation attacker | 19 |
-| `gyre-cli` | Standalone `gyre-relay` / `gyre-client` / `gyre-sink` binaries — real processes on real sockets | 4 |
-| **Total (unit tests in this table)** | | **140** |
+| `gyre-sim` | Simulation harness: real code over a modelled network + an **optimal** correlation attacker | 23 |
+| `gyre-cli` | Standalone `gyre-relay` / `gyre-client` / `gyre-sink` binaries — real processes on real sockets | 19 |
+| **Total** | | **225** |
 
-> This column sums to **140** — the per-crate unit tests only. A full `cargo test --workspace`
-> run (unit + integration + property + doc-tests) reports **225 passing, 0 failed** — the number
-> in the badge above, verified 2026-11-24. Reproduce with `cargo test --workspace`.
+> Counts cover unit, integration and property tests on a default build: **225 passing,
+> 0 failed**, verified 2026-12-24. Reproduce with `cargo test --workspace`. The opt-in
+> `equix` feature adds three more.
 
 ---
 

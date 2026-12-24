@@ -4,7 +4,7 @@
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
 ![Rust](https://img.shields.io/badge/rust-1.85%2B-informational.svg)
 ![Crates](https://img.shields.io/badge/crates-15-blue.svg)
-![Tests](https://img.shields.io/badge/tests-171%20passing-brightgreen.svg)
+![Tests](https://img.shields.io/badge/tests-225%20passing-brightgreen.svg)
 [![CI](https://github.com/rupeshbharambe24/Gyre/actions/workflows/ci.yml/badge.svg)](https://github.com/rupeshbharambe24/Gyre/actions/workflows/ci.yml)
 
 A condensed, public design summary. It states what the system is, the adversary
@@ -218,8 +218,8 @@ established, known-good crates and do not build crypto or transport from scratch
 
 > [!NOTE]
 > This is the *target* stack. **Transport today is length-prefixed frames over async
-> TCP**; the **QUIC/MASQUE swap (S5) is the single deferred item** — low-value,
-> high-risk plumbing with no bearing on the anonymity properties (see
+> TCP** in every shipped binary. **QUIC (S5) is a tested library that no binary uses yet, and
+> MASQUE is not implemented**; neither has any bearing on the anonymity properties (see
 > [ROADMAP.md](ROADMAP.md)). Noise/WireGuard, Snowflake, libsignal, threshold-BLS and
 > Shadow are named as the direction of travel, not as things wired in today.
 

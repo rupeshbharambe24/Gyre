@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![MSRV](https://img.shields.io/badge/rustc-1.85%2B-orange.svg)](Cargo.toml)
 [![Crates](https://img.shields.io/badge/crates-15-blue.svg)](#the-workspace-at-a-glance)
-[![Tests](https://img.shields.io/badge/tests-171%20green-brightgreen.svg)](#the-workspace-at-a-glance)
+[![Tests](https://img.shields.io/badge/tests-225%20green-brightgreen.svg)](#the-workspace-at-a-glance)
 [![Status](https://img.shields.io/badge/status-experimental-yellow.svg)](#project-ethos)
 
 Thanks for your interest in **Gyre** — a layered privacy-and-defense network
@@ -69,9 +69,9 @@ Gyre is an *integration*, not a from-scratch cryptosystem. We build on top of:
 | Async transport | `tokio` 1 |
 
 > [!WARNING]
-> The one hand-built cryptographic construction is the **VOPRF capability token** in
-> `gyre-shield` — a prototype on `curve25519-dalek` primitives following the RFC 9497
-> shape. It is **UNAUDITED**. Any doc, comment, or PR that mentions tokens must say so.
+> There is no hand-built cryptographic construction left. The **VOPRF capability token** in
+> `gyre-shield` uses the maintained `voprf` crate (RFC 9497); the integration around it is
+> Gyre's own and is **UNAUDITED**. Any doc, comment, or PR that mentions tokens must say so.
 
 ### 3. Honesty over hype
 
@@ -94,28 +94,28 @@ They are project law.
 
 ## The workspace at a glance
 
-Fifteen crates, **one crate per orthogonal concern**, 171 tests, all green.
+Fifteen crates, **one crate per orthogonal concern**, 225 tests, all green.
 
 | Crate | Purpose | Tests |
 | --- | --- | :---: |
 | `gyre-common` | shared constants & types (`FlowClass`, `DEFAULT_HOPS = 3`) | 3 |
 | `gyre-sphinx` | typed wrapper over the `sphinx-packet` mix-packet format | 11 |
 | `gyre-fec` | Reed-Solomon erasure coding: fragment a message, reassemble any *m* | 9 |
-| `gyre-net` | async transport (TCP + QUIC), directory, relay server, mixing, cover traffic | 14 |
+| `gyre-net` | async transport (TCP + QUIC), directory, relay server, mixing, cover traffic | 18 |
 | `gyre-node` | demo binary: spin up a testnet + integration tests (lanes, multipath) | 2 |
 | `gyre-adversary` | **THE GATE**: partial-observer timing-correlation harness + verdict | 4 |
-| `gyre-shield` | inbound rotor: MTD hopping, PoW admission, rendezvous, capability tokens | 42 |
+| `gyre-shield` | inbound rotor: MTD hopping, PoW admission, rendezvous, capability tokens | 73 |
 | `gyre-obfs` | pluggable-transport framework + transports + an entropy meter | 9 |
 | `gyre-endpoint` | endpoint hardening: forward-secret ratchet, personas, uniform fingerprint | 8 |
-| `gyre-directory` | threshold-signed consensus, typed params, equivocation detection, attestation | 21 |
+| `gyre-directory` | threshold-signed consensus, typed params, equivocation detection, attestation | 22 |
 | `gyre-pir` | private directory retrieval: 2-server IT-PIR (default is full download) | 6 |
 | `gyre-stego` | deniability: LSB steganography (situational; honest limits) | 10 |
 | `gyre-crowd` | k-anonymity admission governor + staking Sybil-pricing model | 8 |
-| `gyre-sim` | simulation harness: real code, modelled network, optimal-assignment attacker | 19 |
-| `gyre-cli` | standalone `gyre-relay` / `gyre-client` / `gyre-sink` binaries (real sockets) | 4 |
-| **Total** | | **171** |
+| `gyre-sim` | simulation harness: real code, modelled network, optimal-assignment attacker | 23 |
+| `gyre-cli` | standalone `gyre-relay` / `gyre-client` / `gyre-sink` binaries (real sockets) | 19 |
+| **Total** | | **225** |
 
-These three numbers — **15 crates / 171 tests / the GATE verdict** — are ground truth.
+These three numbers — **15 crates / 225 tests / the GATE verdict** — are ground truth.
 See [Documentation changes](#documentation-changes) for keeping them consistent.
 
 ---
@@ -153,7 +153,7 @@ cd Gyre
 # 2. Build the whole workspace (rustup auto-selects the pinned stable toolchain)
 cargo build --workspace
 
-# 3. Test the whole workspace (all 171 tests should pass)
+# 3. Test the whole workspace (all 225 tests should pass)
 cargo test --workspace
 
 # 4. Run a single crate's tests while iterating (example: the inbound rotor)
@@ -209,7 +209,7 @@ cargo fmt --all -- --check
 # Gate 2 — lint with WARNINGS AS ERRORS (-D warnings). Clippy must be silent.
 cargo clippy --workspace --all-targets -- -D warnings
 
-# Gate 3 — the full test suite (all 171 tests)
+# Gate 3 — the full test suite (all 225 tests)
 cargo test --workspace
 ```
 
@@ -241,7 +241,7 @@ Pre-PR checklist:
 
 - [ ] `cargo fmt --all -- --check` is clean
 - [ ] `cargo clippy --workspace --all-targets -- -D warnings` is silent
-- [ ] `cargo test --workspace` is green (171 tests, or 171 + your new ones)
+- [ ] `cargo test --workspace` is green (225 tests, or 225 + your new ones)
 - [ ] New behavior is covered by a test that asserts **behavior, not timing**
 - [ ] A new invariant is covered by a **property**, and a new parser of untrusted input by
       a "never panics on arbitrary bytes" property (see [How we test](#how-we-test-unit-property-fuzz))
@@ -367,7 +367,7 @@ repository.workspace = true
 
 > [!NOTE]
 > Adding a crate changes the ground-truth counts. If crate #14 lands with its own
-> tests, the "15 crates / 171 tests" numbers move **together, everywhere** — see the
+> tests, the "15 crates / 225 tests" numbers move **together, everywhere** — see the
 > next section.
 
 ---

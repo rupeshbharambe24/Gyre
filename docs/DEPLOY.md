@@ -68,16 +68,27 @@ cargo build --release -p gyre-cli --features equix
 
 ```bash
 ./target/release/gyre-rendezvous \
-  --listen 0.0.0.0:9500 \        # or [::]:9500 for IPv6
-  --capacity 1024 \             # max parked connections (also the load signal)
-  --max-inflight 256 \          # concurrent admission handshakes
-  --handshake-timeout-secs 10 \ # slowloris bound
-  --ttl-secs 30 \               # challenge lifetime
-  --parked-ttl-secs 60 \        # evict a park that never meets a peer
+  --listen 0.0.0.0:9500 \
+  --capacity 1024 \
+  --max-inflight 256 \
+  --handshake-timeout-secs 10 \
+  --ttl-secs 30 \
+  --parked-ttl-secs 60 \
   --max-cookie-len 128 \
-  --stats-secs 5                # heartbeat: parked count + effort load
+  --stats-secs 5
 # Add --pow equix for the memory-hard gate (requires the --features equix build above).
 ```
+
+| Flag | What it bounds |
+|---|---|
+| `--listen` | Address to serve on; use `[::]:9500` for IPv6 |
+| `--capacity` | Maximum parked connections (also the load signal) |
+| `--max-inflight` | Concurrent admission handshakes |
+| `--handshake-timeout-secs` | Duration of one handshake (the slowloris bound) |
+| `--ttl-secs` | Challenge lifetime |
+| `--parked-ttl-secs` | How long a park may wait without meeting a peer |
+| `--max-cookie-len` | Cookie size, in bytes |
+| `--stats-secs` | Heartbeat interval: parked count + effort load |
 
 The banner states the algorithm and the ceilings. `--pow equix` **refuses to start** unless the binary
 was built with `--features equix` (otherwise the gate would reject everyone — fail-closed by design).

@@ -12,7 +12,7 @@
 - [ ] **1.** Crypto Stack Exchange — Q1 (key-partitioning / unlinkability) ← the one that matters most
 - [ ] **2.** Crypto Stack Exchange — Q2 (metadata binding) *(wait a day or two after Q1)*
 - [ ] **3.** Crypto Stack Exchange — Q3 (single-use across key rotation)
-- [ ] **4.** GitHub issue on `facebook/voprf`
+- [x] **4.** GitHub issue on `facebook/voprf` — [#158](https://github.com/facebook/voprf/issues/158), answered 2026-11-14: out-of-band pinning is the intended pattern
 - [ ] **5.** Email OTF Security Lab (`security_lab@opentech.fund`)
 - [ ] **6.** Email CFRG (`cfrg@irtf.org`)
 
@@ -49,13 +49,14 @@ and future-you can see what's outstanding.
 
 ## 2 · Crypto Stack Exchange — Q2
 
-**Title:** `RFC 9497 POPRF: risks of binding attacker-influenced metadata (info) into the evaluation?`
+**Title:** `RFC 9497: risks of moving from VOPRF to POPRF to bind an epoch identifier as public info?`
 
 **Tags:** `oprf` `unlinkability` `anonymity` (add `provable-security` if offered — do **not** create a new tag; use only ones the autocomplete suggests)
 
 **Body:**
-> I use a partially-oblivious PRF (RFC 9497) and bind public metadata (`info`) into the evaluation — in
-> my case an **epoch identifier**, so tokens are only valid within one key epoch.
+> I build unlinkable single-use tokens on the verifiable mode (**VOPRF**) of RFC 9497, which takes no
+> public metadata. I am considering moving to the partially-oblivious mode (**POPRF**) so I can bind an
+> **epoch identifier** as public `info`, making tokens valid only within one key epoch.
 >
 > If the `info` is attacker-chosen or crosses epochs, does it open any **unlinkability** or
 > **one-more-token forgery** risk beyond what the base VOPRF already covers? And is there a
@@ -71,7 +72,7 @@ and future-you can see what's outstanding.
 
 **Body:**
 > An anonymous token (verifiable VOPRF) is single-use, enforced by a server-side spent set. To bound the
-> set's growth, the issuer **rotates its key each epoch** and prunes the spent set on rotation.
+> set's growth, the issuer is designed to **rotate its key each epoch** and prune the spent set on rotation.
 >
 > At the rotation boundary: is a token minted in epoch `N` already rejected in epoch `N+1` **purely by
 > key mismatch** (the DLEQ/finalize no longer verifies against the new key), or do I need an explicit

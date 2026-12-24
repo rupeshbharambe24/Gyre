@@ -141,8 +141,8 @@ a memory-hard function with cheap asymmetric verify (**Equi-X**).
 > a hash). Because `equix`/`hashx` are **LGPL-3.0**, it ships behind an opt-in `--features equix`:
 > the default build is untouched pure-MIT and never links LGPL; a build that wants memory-hard
 > admission enables the feature and accepts LGPL for that build. Both algorithms round-trip under
-> test. **Still open:** wiring `EquixPow` as the live rendezvous gate's *selectable* algorithm
-> (the default gate still issues SHA-256). And even memory-hard PoW only denies *hardware*
+> test, and an operator selects it on the live gate with `gyre-rendezvous --pow equix` (the
+> default gate still issues SHA-256). Even memory-hard PoW only denies *hardware*
 > amplification — it does not stop a large enough botnet of ordinary CPUs, and nothing at L7
 > touches L3/L4.
 
@@ -176,9 +176,10 @@ PoW, quotas, a WAF), not the relay's. Gyre prices *admission*, the same scope as
   `gyre-reach` with repeated `--rendezvous`). Flooding one drops it from the pool; denying the
   service requires flooding all *k*, dividing the attacker's per-target volume by *k*. Honest
   limit: dilution is **linear** — each relay still must survive its 1/k share (D22 per relay).
-- **NEEDED — authenticated cookies:** today the cookie is an unauthenticated bearer secret, so
-  a party that learns it can race the client for the parked peer. Fix with an end-to-end
-  handshake that keeps the relay oblivious.
+- **BUILT — authenticated cookies (`--auth`):** the relay matches on a one-way
+  `HMAC(cookie, …)`, and the client and origin prove knowledge of the cookie to each other
+  end-to-end, so a party that learns only the relay-visible ID cannot take the session. Leaking
+  the cookie itself is still fatal: it is the shared secret.
 
 > **Quantified honestly:** origin-hiding takes the cost to hit the *origin* from ~free to
 > *impossible — no address exists*, and takes the cost to deny the *service* from flooding one
@@ -198,8 +199,10 @@ anonymous capability token both exist and are tested — but two honest points:
 - **Finding F14 — FIXED: issuance is bound to a solved, single-use puzzle.** `Issuer::issue`
   now redeems an issuance challenge before minting (`issuance_challenge` → solve → `issue`), so
   **one solved puzzle authorizes at most one token** and token-count conserves with work-count.
-  Before this it was a free, unlimited skip-the-PoW oracle — a Sybil *bypass*. The token→skip-PoW
-  relay branch can now be wired safely; the difficulty is the tunable, the binding is the fix.
+  Before this it was a free, unlimited skip-the-PoW oracle — a Sybil *bypass*. The difficulty is
+  the tunable, the binding is the fix. **Library-only today:** the token→skip-PoW branch is built
+  and tested (`RendezvousRelay::guarded_with_tokens`), but the `gyre-rendezvous` daemon does not
+  enable it, so every client of a deployed relay pays the PoW.
 
 ---
 
@@ -242,7 +245,7 @@ completed this session.
 | ✅ | Parked-TTL reaper | done | `RelayConfig.parked_ttl` + background sweep; test confirmed to discriminate |
 | 3 | Per-source rate limiting | moderate | Deprioritized: blunt per-IP is defeated by spoofing/NAT; F14 delivers the correctly token-keyed version |
 | ✅ | Fix **F14** — bind token issuance to a spent admission | done | One solved puzzle → ≤1 token; `Error::Unauthorized` otherwise; test confirmed to discriminate |
-| 5 | Splice idle/duration timeout | minor | Admitted pairs hold a task + two sockets indefinitely |
+| 5 | Concurrent-splice count cap | minor | `splice_timeout` bounds how *long* a spliced pair lives; nothing bounds how *many* exist at once |
 | ✅ | Rate-aware AIMD difficulty controller (prop-327) | done | `gyre-shield::effort`; difficulty = max(occupancy, attempt-rate); test confirmed to discriminate |
 | ✅ | Memory-hard PoW via pure-Rust `equix`/`hashx` | done, operator-selectable | `gyre-shield::pow`: pluggable `PowAlgorithm` trait, `EquixPow` behind `--features equix` (LGPL isolated); SHA-256 stays the MIT default. Threaded through the live gate **and the daemon** — `gyre-rendezvous --pow equix` runs a memory-hard gate, demonstrated across real processes (a client solves Equi-X and is admitted). Algorithm bound into the challenge tag, fail-closed on unsupported (refuses `--pow equix` loudly if not built with the feature). Adversarially reviewed (0 findings) |
 | ✅ | Authenticated cookies | done | Relay matches on `HMAC(cookie)`; mutual challenge-response closes the hijack race (`--auth`) |
@@ -272,7 +275,7 @@ the live default, whereas Gyre's default gate issues SHA-256 (Equi-X is opt-in) 
 relay selects it so far; Tor also has a *deployed* gated service. Gyre is **at parity or better** on the
 stateless-issue / SYN-cookie property, the TTL-bounded spent set, and the VOPRF capability-token
 construction — clean and tested, and F14 is now fixed. Bluntly: Gyre is prop-327 / onion-services
-minus the memory-hard puzzle minus deployment — both now cheap-to-close items (#1 and #7).
+minus the production deployment, with the memory-hard puzzle opt-in rather than the default.
 
 ---
 

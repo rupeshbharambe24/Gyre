@@ -331,6 +331,27 @@ a matrix, not a stack — D10). Shipped in landing order 1, 2, 4, 6, 5; Addition
 
 ### Fixed
 
+*From the first pass on a Windows machine (2026-12-24):*
+
+- **The dashboard under-counted refusals.** A connection dropped at the in-flight handshake
+  cap was logged but never added to `RelayStats::refused`, so a flood wide enough to saturate
+  the cap was partly invisible. It now counts, with a check confirmed to fail without the fix.
+- **A flaky simulation test.** `mixed_traffic_is_a_valid_and_distinct_crowd` compared an
+  overhead ratio that is identical for every crowd and an accuracy that moves in steps of
+  1/24, so two different runs could tie (seen once in CI, 2026-10-22). It now compares
+  packet counts, exposed as `Outcome::real_packets`.
+- **`scripts/sync_drive.sh push` could delete backups.** Run inside a repo nested in a folder
+  of the same name, it mirrored the inner repo over the parent's Drive folder. It now uses the
+  parent as its root, and copies instead of mirroring, so it never deletes.
+- **The relay command in `docs/DEPLOY.md` broke when pasted:** comments after the
+  line-continuation backslashes ended the command early.
+- **Documentation that overstated or lagged the code.** `token.rs` still called `voprf`
+  "audited"; the capability-token and QUIC paths are now described as library-only, since no
+  shipped daemon enables them; a drafted review question described a mode Gyre does not use;
+  test counts are corrected to 225.
+- **Unused dependencies removed:** `curve25519-dalek` from the workspace manifest and
+  `gyre-common` from `gyre-sim`.
+
 *From a three-lens adversarial review of the port. It raised 27 observations; the 13 serious
 ones were each verified individually and **all 13 were refuted** — unlinkability, key
 pinning and panic-reachability were checked and found sound. These smaller issues survived:*

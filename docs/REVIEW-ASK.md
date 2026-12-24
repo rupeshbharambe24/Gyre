@@ -23,7 +23,7 @@ This document is meant to be *copy-pasted* into the right venue. Pick the block,
 >
 > I maintain Gyre, an MIT-licensed privacy/anti-DoS network fabric in Rust. I'd be grateful
 > for an adversarial read of one small, security-critical module: an anonymous capability
-> token built on the `voprf` crate (RFC 9497, verifiable/POPRF mode, ristretto255-SHA512).
+> token built on the `voprf` crate (RFC 9497, verifiable (VOPRF) mode, ristretto255-SHA512).
 >
 > **The one question that matters:** does the token preserve *unlinkability at redemption*
 > as I use it? The client blinds, the issuer evaluates with a DLEQ proof, and the client

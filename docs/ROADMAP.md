@@ -4,7 +4,7 @@
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
 ![MSRV](https://img.shields.io/badge/rustc-1.85%2B-orange.svg)
 ![crates](https://img.shields.io/badge/crates-15-informational.svg)
-![tests](https://img.shields.io/badge/tests-171%20green-success.svg)
+![tests](https://img.shields.io/badge/tests-225%20green-success.svg)
 ![status](https://img.shields.io/badge/status-experimental-red.svg)
 
 Where Gyre has been, what is actually finished, and the one thing that no
@@ -42,7 +42,7 @@ amount of code can finish. This is a research roadmap, not a release plan.
 
 ## Done
 
-All phases are complete and measured. The workspace is **15 crates, 171 tests, all
+All phases are complete and measured. The workspace is **15 crates, 225 tests, all
 green**, gated in CI by `cargo fmt --all -- --check`, `cargo clippy --workspace
 --all-targets -- -D warnings`, and `cargo test --workspace`.
 
@@ -137,7 +137,7 @@ flowchart LR
     GATE --> IN["Inbound rotor: MTD + PoW + rendezvous + VOPRF (COMPLETE)"]
     IN --> P3["P3: six orthogonal hardening additions (COMPLETE)"]
     P3 --> P4["P4: crowd / incentives (COMPLETE)"]
-    P4 -. no anonymity impact .-> S5["S5: QUIC transport (COMPLETE); MASQUE not implemented"]
+    P4 -. no anonymity impact .-> S5["S5: QUIC transport (library only, not wired); MASQUE not implemented"]
 ```
 
 ---
@@ -148,10 +148,11 @@ flowchart LR
 
 **Status: not implemented.**
 
-QUIC itself is done — `gyre-net::quic` gives each circuit its own stream and authenticates
-relays against a **fingerprint published in the threshold-signed consensus**, so an
-impostor relay is refused rather than trusted. What remains is MASQUE: tunnelling that
-QUIC traffic inside real HTTP/3 so it looks like ordinary web browsing.
+QUIC itself exists as a tested library: `gyre_net::quic` authenticates relays against a
+**fingerprint published in the threshold-signed consensus**, so an impostor relay is refused
+rather than trusted. It is not wired into any shipped binary yet, and it opens a new
+connection per message, so it makes no head-of-line claim. MASQUE is a further step:
+tunnelling that QUIC traffic inside real HTTP/3 so it looks like ordinary web browsing.
 
 That is a **censorship-resistance** feature, not a performance one, and it overlaps with
 what `gyre-obfs` already does for the first hop. It is deferred on the same reasoning as

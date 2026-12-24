@@ -11,8 +11,9 @@
 //! Danezis–Goldberg). This crate only adds an ergonomic, well-typed wrapper.
 //!
 //! Per-hop Poisson mixing delays (S2) are supported here via [`wrap_with_delays`]
-//! and [`exponential_delays`]; still to come are erasure-coded multipath (S3) and
-//! the FAST/MIX lanes (S4).
+//! and [`exponential_delays`]. Erasure-coded multipath (S3, `gyre-fec`) and the FAST/MIX
+//! lanes (S4, `gyre-common`) build on top of this crate. Single-use reply blocks (SURBs)
+//! are not implemented yet.
 
 use std::time::Duration;
 
