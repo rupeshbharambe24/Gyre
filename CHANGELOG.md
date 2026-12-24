@@ -9,7 +9,7 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 ![Version](https://img.shields.io/badge/version-0.0.1-lightgrey.svg)
 ![Release](https://img.shields.io/badge/release-v0.1.0-blue.svg)
 ![Audit](https://img.shields.io/badge/audit-unaudited-red.svg)
-![MSRV](https://img.shields.io/badge/MSRV-1.85-blue.svg)
+![MSRV](https://img.shields.io/badge/MSRV-1.88-blue.svg)
 ![Crates](https://img.shields.io/badge/crates-15-informational.svg)
 ![Tests](https://img.shields.io/badge/tests-225%20green-success.svg)
 [![CI](https://github.com/rupeshbharambe24/Gyre/actions/workflows/ci.yml/badge.svg)](https://github.com/rupeshbharambe24/Gyre/actions/workflows/ci.yml)
@@ -305,6 +305,21 @@ a matrix, not a stack — D10). Shipped in landing order 1, 2, 4, 6, 5; Addition
   flagged as an unaudited prototype above.
 
 ### Changed
+
+- **Dependencies updated for published security advisories, and the MSRV corrected to 1.88.**
+  A scan of `Cargo.lock` against the RustSec/OSV database found 23 advisories across 12
+  crates. Updating `rustls`, `rustls-webpki`, `quinn-proto`, `quinn-udp`, `tokio`, `rustix`,
+  `serde_json`, `ctutils` and `curve25519-dalek` 5.x clears 19 of them. Four remain because
+  no compatible fix exists upstream:
+  - `curve25519-dalek` 4.1.3 (RUSTSEC-2026-0620) and `crypto-bigint` 0.5.5
+    (RUSTSEC-2026-0387), both pinned by `voprf` 0.5. The first needs a nightly compiler *and*
+    an AVX-512 CPU to trigger.
+  - `lru` 0.7.8 (RUSTSEC-2026-0253) and `instant` (RUSTSEC-2024-0384, unmaintained), both
+    pinned by `reed-solomon-erasure` 6.0.0. The `lru` bug needs a cache key whose destructor
+    panics; the key type there is `Vec<usize>`, whose destructor does not.
+
+  The stated MSRV of 1.85 was already wrong: the locked `rcgen` and `time` need 1.88, so
+  1.85 refused to build the workspace. The opt-in `equix` feature needs 1.91.
 
 - **The capability token now uses an upstream RFC 9497 implementation instead of our own.**
   `gyre-shield::token` delegates the construction to the

@@ -169,6 +169,13 @@ impl ServerCertVerifier for PinnedFingerprint {
     }
 }
 
+/// The `ring` crypto backend, chosen explicitly.
+///
+/// rustls 0.23.48 deprecated it for one reason: *ring* has no post-quantum key exchange, so
+/// traffic recorded today could be decrypted by a future quantum computer. Moving to
+/// `aws-lc-rs` is a separate decision, because it swaps the crypto backend and adds a C
+/// library to the build. Until then this is a known limit, not an oversight.
+#[allow(deprecated)]
 fn ring_provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
