@@ -13,7 +13,6 @@ name = "gyre-sim"
 path = "src/main.rs"
 
 [dependencies]
-gyre-common = { path = "../gyre-common" }
 gyre-sphinx = { path = "../gyre-sphinx" }
 gyre-adversary = { path = "../gyre-adversary" }
 

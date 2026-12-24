@@ -948,7 +948,6 @@ name = "gyre-sim"
 version = "0.0.1"
 dependencies = [
  "gyre-adversary",
- "gyre-common",
  "gyre-sphinx",
  "proptest",
 ]
