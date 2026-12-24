@@ -13,6 +13,11 @@
 # directory's git root (or cwd) and targets gdrive24:Projects/<name>. The SAME
 # command works in every project with zero per-project config.
 #
+# NESTED LAYOUT: if the repo sits in a parent folder of the same name (Gyre/Gyre), the
+# parent IS the project: it holds the non-git files, and Drive's Projects/<name> mirrors
+# it. The script then uses the parent as its root. Pushing the inner repo to that same
+# path would mix the two trees together on Drive.
+#
 # ONE-TIME MACHINE SETUP:
 #   rclone config create gdrive24 drive scope=drive   # sign in as rupeshbharambe2004@gmail.com
 #
@@ -21,10 +26,12 @@
 #    patterns, one per line — to skip project-specific stuff.)
 #
 # SAFE BY DESIGN: runs ON DEMAND (never corrupts .git like a live cloud-sync
-# folder). Work in the real repo on your fast disk; Drive is the backup/mirror.
+# folder), and neither push nor pull ever deletes anything. Work in the real repo on
+# your fast disk; Drive is the backup. Files you remove locally stay on Drive until you
+# remove them there.
 #
 # USAGE (from anywhere inside a project):
-#   gdrive-sync push     # local -> Drive  (Drive mirrors local)
+#   gdrive-sync push     # local -> Drive  (adds/updates, never deletes on Drive)
 #   gdrive-sync pull     # Drive -> local  (adds/updates, never deletes local)
 #   gdrive-sync dry      # dry-run of push (shows changes, uploads nothing)
 #   gdrive-sync where    # print the project + Drive path it would use
@@ -41,6 +48,10 @@ REMOTE="${REMOTE:-gdrive24}"
 DRIVE_BASE="${DRIVE_BASE:-Projects}"   # default: everything under My Drive/Projects/. Set DRIVE_BASE="" for Drive root.
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 NAME="$(basename "$ROOT")"
+PARENT="$(dirname "$ROOT")"
+if [[ "$(basename "$PARENT")" == "$NAME" ]]; then
+  ROOT="$PARENT"   # nested layout, see above
+fi
 if [[ -n "$DRIVE_BASE" ]]; then
   DRIVE_PATH="${DRIVE_PATH:-$DRIVE_BASE/$NAME}"
 else
@@ -77,8 +88,8 @@ usage() { echo "usage: gdrive-sync {push|pull|dry|where}   [FULL=1]" >&2; exit 2
 case "${1:-}" in
   push)
     echo ">> PUSH  $NAME :  $ROOT  ->  $DEST   (FULL=${FULL:-0})"
-    rclone sync "$ROOT" "$DEST" "${EXCLUDES[@]}" "${COMMON[@]}"
-    echo ">> done. Drive now mirrors this project."
+    rclone copy "$ROOT" "$DEST" --update "${EXCLUDES[@]}" "${COMMON[@]}"
+    echo ">> done."
     ;;
   pull)
     echo ">> PULL  $NAME :  $DEST  ->  $ROOT   (copy: adds/updates, never deletes local)"
@@ -87,7 +98,7 @@ case "${1:-}" in
     ;;
   dry)
     echo ">> DRY-RUN push  $NAME :  $ROOT  ->  $DEST   (FULL=${FULL:-0})"
-    rclone sync "$ROOT" "$DEST" "${EXCLUDES[@]}" "${COMMON[@]}" --dry-run
+    rclone copy "$ROOT" "$DEST" --update "${EXCLUDES[@]}" "${COMMON[@]}" --dry-run
     ;;
   where)
     echo "project : $NAME"
