@@ -357,6 +357,7 @@ impl RendezvousRelay {
                 Some(sem) => match sem.clone().try_acquire_owned() {
                     Ok(p) => Some(p),
                     Err(_) => {
+                        self.refused.fetch_add(1, Ordering::Relaxed);
                         eprintln!(
                             "[rendezvous] connection refused: {}",
                             Error::TooManyInflight
@@ -951,7 +952,8 @@ mod tests {
         };
         let rp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let rp_addr = rp_listener.local_addr().unwrap();
-        tokio::spawn(RendezvousRelay::guarded(config).serve(rp_listener));
+        let relay = RendezvousRelay::guarded(config);
+        tokio::spawn(relay.clone().serve(rp_listener));
 
         // First connection takes the permit and stalls (never answers the challenge).
         let mut hog = TcpStream::connect(rp_addr).await.unwrap();
@@ -966,6 +968,13 @@ mod tests {
             matches!(got, Ok(Ok(None)) | Ok(Err(_))),
             "with the in-flight permit held, a second handshake must be dropped at accept, \
              not served a challenge"
+        );
+        // The dashboard must see this refusal too: a flood wide enough to saturate the
+        // handshake cap is exactly the one an operator needs the counter to show.
+        assert_eq!(
+            relay.stats().refused,
+            1,
+            "a connection dropped at the in-flight cap must count as refused"
         );
     }
 
