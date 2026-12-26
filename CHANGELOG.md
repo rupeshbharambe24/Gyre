@@ -318,11 +318,14 @@ a matrix, not a stack — D10). Shipped in landing order 1, 2, 4, 6, 5; Addition
   - **Breaking.** Clients need the full address the origin prints,
     `host:port/<fingerprint>`, and both programs must be updated together. `--obfs`,
     `--forward-secret` and `--context` now need `--insecure-no-tls`. `--auth` is accepted but
-    does nothing.
+    does nothing. `--cookie` is required: the old default was a value printed in the source.
   - The hand-built `--auth` handshake and cipher are gone (**D11**). A leaked cookie could
     decrypt recordings made with them.
-  - The relay still learns both IP addresses, timing and sizes. Three places in the docs said
-    it never learns where the origin is. That was wrong, because the origin dials it.
+  - The relay still learns both IP addresses, timing and sizes. Several places in the docs said
+    it never learns where the origin is, or learns nothing. That was wrong, because the origin
+    dials it.
+  - Not solved: someone who learns the relay-visible ID cannot read or impersonate, but can keep
+    clients off that relay for up to 2 minutes per admission puzzle.
 - **TLS now uses `aws-lc-rs` instead of `ring`**, for post-quantum key exchange
   (`X25519MLKEM768`), in both the new tunnel and QUIC. The first build takes longer because it
   compiles a larger C library.

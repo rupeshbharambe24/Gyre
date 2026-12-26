@@ -117,6 +117,15 @@ Each must fail when its protection is removed.
 No test can show that old recordings stay safe after a cookie leak. That rests on TLS 1.3's
 key exchange, and the docs will say so.
 
+## Added after review
+
+- The origin stops waiting on a silent connection after 2 minutes, because it cannot tell an
+  empty relay from a peer that says nothing. A request and its reply get 1 minute.
+- Both programs refuse to start without a usable `--cookie`. It used to default to a value in
+  the source.
+- A key file starts with its fingerprint, so a changed but readable certificate is noticed.
+- Key files are separate per service as well as per relay.
+
 ## Not included
 
 Carrying a real service's traffic (the origin still only answers with its test reply), hiding
