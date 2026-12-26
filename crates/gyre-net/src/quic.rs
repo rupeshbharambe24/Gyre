@@ -169,20 +169,14 @@ impl ServerCertVerifier for PinnedFingerprint {
     }
 }
 
-/// The `ring` crypto backend, chosen explicitly.
-///
-/// rustls 0.23.48 deprecated it for one reason: *ring* has no post-quantum key exchange, so
-/// traffic recorded today could be decrypted by a future quantum computer. Moving to
-/// `aws-lc-rs` is a separate decision, because it swaps the crypto backend and adds a C
-/// library to the build. Until then this is a known limit, not an oversight.
-#[allow(deprecated)]
-fn ring_provider() -> Arc<rustls::crypto::CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+/// The `aws-lc-rs` crypto backend, chosen explicitly because it has post-quantum key exchange.
+fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
 
 /// Bind a QUIC listener for a relay.
 pub fn server_endpoint(addr: SocketAddr, identity: &RelayIdentity) -> Result<Endpoint> {
-    let mut tls = rustls::ServerConfig::builder_with_provider(ring_provider())
+    let mut tls = rustls::ServerConfig::builder_with_provider(provider())
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|e| Error::Tls(format!("server TLS versions: {e}")))?
         .with_no_client_auth()
@@ -197,7 +191,7 @@ pub fn server_endpoint(addr: SocketAddr, identity: &RelayIdentity) -> Result<End
 
 /// Build a client endpoint that will only talk to a relay presenting `pinned_fingerprint`.
 pub fn client_endpoint(pinned_fingerprint: [u8; 32]) -> Result<Endpoint> {
-    let provider = ring_provider();
+    let provider = provider();
     let mut tls = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|e| Error::Tls(format!("client TLS versions: {e}")))?
