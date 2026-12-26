@@ -43,8 +43,8 @@ pub enum Error {
     FrameTooLarge(usize),
     #[error("address not found in directory")]
     UnknownAddress,
-    /// A QUIC/TLS transport failure (handshake, certificate pinning, stream I/O).
-    #[error("quic/tls: {0}")]
+    /// A TLS or QUIC failure (handshake, certificate pinning, stream I/O).
+    #[error("tls: {0}")]
     Tls(String),
     /// The wire bytes did not de-obfuscate — corrupt, truncated, or the wrong transport.
     #[error("obfuscation: {0}")]
@@ -55,6 +55,7 @@ pub enum Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 pub mod quic;
+pub mod tls;
 
 // ---------------------------------------------------------------------------
 // Wire framing: a u32 big-endian length prefix followed by that many bytes.

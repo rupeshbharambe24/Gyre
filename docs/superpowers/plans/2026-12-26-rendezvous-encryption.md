@@ -58,7 +58,7 @@ pub struct Identity;                       // quic re-exports it as RelayIdentit
 impl Identity {
     pub fn generate() -> Result<Self>;
     pub fn fingerprint(&self) -> [u8; 32]; // SHA-256 of the certificate
-    pub fn to_pem(&self) -> String;        // certificate, then private key
+    pub fn to_pem(&self) -> &str;          // certificate, then private key
     pub fn from_pem(pem: &str) -> Result<Self>;
 }
 pub type TlsStream<S> = tokio_rustls::TlsStream<S>;
