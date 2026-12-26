@@ -29,6 +29,7 @@ use sha2::Sha256;
 
 pub mod admission;
 pub mod effort;
+mod meeting;
 pub mod pow;
 pub mod rendezvous;
 pub mod token;

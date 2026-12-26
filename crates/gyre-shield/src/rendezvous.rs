@@ -5,6 +5,10 @@
 //! the same relay with the same cookie, and the relay **splices** the two connections,
 //! copying opaque bytes between them until they close.
 //!
+//! A peer may say which [`Side`] it is. Then the relay joins it only to the other side, so any
+//! number of clients and origins can use one cookie at once: each kind waits in line for the
+//! other.
+//!
 //! The relay is a meeting point, not a middlebox. The origin only ever makes an *outbound*
 //! connection, so clients and the public never learn where it is. The relay does see the
 //! address each side dials from. This module does not encrypt: it copies what it is given, so
@@ -39,19 +43,20 @@
 //!   evicts any stream that has waited longer than `parked_ttl` without a peer, so a patient
 //!   attacker cannot hold the map full with admitted-but-idle parks.
 
-use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use gyre_net::{read_frame, write_frame};
-use tokio::io::copy_bidirectional;
+use tokio::io::{copy_bidirectional, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::admission::{Admission, Challenge, Denied, CHALLENGE_LEN};
 use crate::effort::EffortController;
+use crate::meeting::Waiting;
 use crate::pow::TAG_SHA256;
 use crate::token::{Issuer, Token, OUTPUT_LEN, SEED_LEN};
 use crate::Solution;
@@ -59,7 +64,10 @@ use crate::Solution;
 /// A rendezvous cookie: the shared identifier two parties use to find each other.
 pub type Cookie = Vec<u8>;
 
-/// Admission-response modes: the first byte of a client's response selects how it authorizes.
+pub use crate::meeting::Side;
+
+/// Admission-response modes: the first byte of a client's response selects how it authorizes,
+/// and which [`Side`] it is.
 const MODE_POW: u8 = 0x01;
 const MODE_TOKEN: u8 = 0x02;
 
@@ -77,10 +85,6 @@ const MAX_ACCEPTED_DIFFICULTY: u32 = 24;
 /// allocation the server makes before verifying — a large declared length is either malformed
 /// or a memory-amplification probe, so it is refused rather than allocated.
 const MAX_PROOF_LEN: usize = 64;
-
-/// A parked stream together with the instant it was parked, so the reaper can evict a stream
-/// that has waited longer than `parked_ttl` without a peer.
-type Parked = (TcpStream, Instant);
 
 /// Errors from the rendezvous relay or dialing.
 #[derive(Debug, thiserror::Error)]
@@ -172,7 +176,7 @@ pub struct RelayConfig {
 /// admission gate first.
 #[derive(Clone)]
 pub struct RendezvousRelay {
-    waiting: Arc<Mutex<HashMap<Cookie, Parked>>>,
+    waiting: Arc<Mutex<Waiting<TcpStream>>>,
     gate: Option<Arc<Mutex<Admission>>>,
     /// Bounds the number of admission handshakes in progress. `None` on an unguarded relay.
     inflight: Option<Arc<Semaphore>>,
@@ -216,7 +220,7 @@ pub struct RelayStats {
 impl Default for RendezvousRelay {
     fn default() -> Self {
         Self {
-            waiting: Arc::new(Mutex::new(HashMap::new())),
+            waiting: Arc::default(),
             gate: None,
             inflight: None,
             verifier: None,
@@ -262,7 +266,7 @@ impl RendezvousRelay {
         verifier: Option<Arc<Mutex<Issuer>>>,
     ) -> Self {
         Self {
-            waiting: Arc::new(Mutex::new(HashMap::new())),
+            waiting: Arc::default(),
             gate: Some(Arc::new(Mutex::new(Admission::with_algorithm(
                 config.ttl, algorithm,
             )))),
@@ -339,7 +343,10 @@ impl RendezvousRelay {
                 let mut ticker = tokio::time::interval(period);
                 loop {
                     ticker.tick().await;
-                    let reaped = reap_stale_parks(&waiting, parked_ttl);
+                    let reaped = waiting
+                        .lock()
+                        .expect("rendezvous map not poisoned")
+                        .drop_older_than(parked_ttl);
                     if reaped > 0 {
                         eprintln!("[rendezvous] reaped {reaped} stale parked stream(s)");
                     }
@@ -438,11 +445,11 @@ async fn admit(
     gate: &Mutex<Admission>,
     verifier: Option<&Mutex<Issuer>>,
     effort: Option<&Mutex<EffortController>>,
-    waiting: &Mutex<HashMap<Cookie, Parked>>,
+    waiting: &Mutex<Waiting<TcpStream>>,
     config: RelayConfig,
     start: Instant,
     stream: &mut TcpStream,
-) -> Result<Cookie> {
+) -> Result<(Cookie, Side)> {
     // Price the challenge by the *stronger* of two load signals, so either can raise it:
     //  - parking occupancy, which reacts to a flood that fills the map, and
     //  - the admission-attempt rate, which reacts to a flood that never parks.
@@ -473,7 +480,8 @@ async fn admit(
     write_frame(stream, &challenge.to_bytes()).await?;
 
     let resp = read_frame(stream).await?.ok_or(Error::NoCookie)?;
-    let (&mode, body) = resp.split_first().ok_or(Error::MalformedAdmission)?;
+    let (&first, body) = resp.split_first().ok_or(Error::MalformedAdmission)?;
+    let (side, mode) = Side::split_from(first).ok_or(Error::UnknownAdmissionMode)?;
     match mode {
         MODE_POW => {
             // body = challenge ‖ proof_len(u16 BE) ‖ proof ‖ cookie.
@@ -508,7 +516,7 @@ async fn admit(
                 &solution,
                 start.elapsed(),
             )?;
-            Ok(cookie)
+            Ok((cookie, side))
         }
         MODE_TOKEN => {
             // body = token seed ‖ token output ‖ cookie. The fast path for a pre-authorized
@@ -533,7 +541,7 @@ async fn admit(
             if !verifier.lock().expect("issuer not poisoned").redeem(&token) {
                 return Err(Error::TokenRejected);
             }
-            Ok(cookie)
+            Ok((cookie, side))
         }
         _ => Err(Error::UnknownAdmissionMode),
     }
@@ -546,13 +554,16 @@ async fn handle(
     permit: Option<OwnedSemaphorePermit>,
     mut stream: TcpStream,
 ) -> Result<()> {
+    // Pass small pieces on at once: the two ends may be waiting for each other's.
+    let _ = stream.set_nodelay(true);
+
     // Gate first (if configured), then the cookie logic is identical for both relays.
     //
     // The whole gated handshake is bounded by `handshake_timeout`. Without this deadline a
     // peer that connects, receives the challenge, and then stalls would hold this task and
     // socket forever — the classic slowloris. The bound covers the challenge write and the
     // response read, so a stalled peer is dropped rather than accumulated.
-    let cookie_result = match &relay.gate {
+    let arrival = match &relay.gate {
         Some(gate) => {
             let handshake = admit(
                 gate,
@@ -569,7 +580,7 @@ async fn handle(
             }
         }
         None => match read_frame(&mut stream).await {
-            Ok(Some(cookie)) => Ok(cookie),
+            Ok(Some(cookie)) => Ok((cookie, Side::Unstated)),
             Ok(None) => Err(Error::NoCookie),
             Err(e) => Err(e.into()),
         },
@@ -577,50 +588,43 @@ async fn handle(
     // The handshake is over: release the in-flight permit now, before the (unbounded-in-time)
     // park/splice phase, so an established session never holds a handshake slot.
     drop(permit);
-    let cookie = cookie_result?;
+    let (cookie, side) = arrival?;
 
-    // Is a peer already parked on this cookie?
-    let peer = relay
-        .waiting
-        .lock()
-        .expect("rendezvous map not poisoned")
-        .remove(&cookie);
-    match peer {
-        None => {
-            // First to arrive: park for the peer to pick up — but never past capacity, so a
-            // flood cannot grow the map without bound even if it solves every puzzle. The
-            // park time is recorded so the reaper can evict it if no peer ever arrives.
-            let mut map = relay.waiting.lock().expect("rendezvous map not poisoned");
-            if map.len() >= relay.config.capacity {
-                return Err(Error::AtCapacity);
-            }
-            map.insert(cookie, (stream, Instant::now()));
-            Ok(())
-        }
-        Some((mut peer, _parked_at)) => {
-            // Second to arrive: glue the two together and copy opaque bytes both ways, but bound
-            // the splice's lifetime so an idle-but-open pair cannot be held forever (the map
-            // entry is gone, so no other bound covers this path).
-            let splice = copy_bidirectional(&mut stream, &mut peer);
-            match tokio::time::timeout(relay.config.splice_timeout, splice).await {
-                Ok(result) => {
-                    result?;
-                    Ok(())
+    // Meet whoever is waiting, or wait. One lock covers both, so that two peers arriving at
+    // the same moment cannot miss each other.
+    let mut peer = {
+        let mut waiting = relay.waiting.lock().expect("rendezvous map not poisoned");
+        match waiting.take(&cookie, side, is_open) {
+            Some(peer) => peer,
+            None => {
+                // Nobody to meet: wait, but never past capacity, so a flood cannot grow the
+                // map without bound even if it solves every puzzle.
+                if waiting.len() >= relay.config.capacity {
+                    return Err(Error::AtCapacity);
                 }
-                Err(_elapsed) => Ok(()), // exceeded its lifetime — drop both halves
+                waiting.park(cookie, side, stream);
+                return Ok(());
             }
         }
-    }
+    };
+
+    // Glue the two together and copy opaque bytes both ways, but bound the splice's lifetime so
+    // an idle-but-open pair cannot be held forever (neither is in the map any more, so no other
+    // bound covers this path). However it ends, both were admitted, so it is not a refusal.
+    let splice = copy_bidirectional(&mut stream, &mut peer);
+    let _ = tokio::time::timeout(relay.config.splice_timeout, splice).await;
+    Ok(())
 }
 
-/// Evict parked streams older than `parked_ttl`, dropping (and so closing) each. Called
-/// periodically by the reaper on a guarded relay.
-fn reap_stale_parks(waiting: &Mutex<HashMap<Cookie, Parked>>, parked_ttl: Duration) -> usize {
-    let now = Instant::now();
-    let mut map = waiting.lock().expect("rendezvous map not poisoned");
-    let before = map.len();
-    map.retain(|_, (_, parked_at)| now.duration_since(*parked_at) < parked_ttl);
-    before - map.len()
+/// Whether a waiting peer is still there. One that has closed its sending side counts as gone;
+/// one that has already sent something does not.
+fn is_open(stream: &TcpStream) -> bool {
+    let mut byte = [0u8; 1];
+    let mut context = Context::from_waker(Waker::noop());
+    match stream.poll_peek(&mut context, &mut ReadBuf::new(&mut byte)) {
+        Poll::Pending => true,
+        Poll::Ready(result) => matches!(result, Ok(1..)),
+    }
 }
 
 /// Dial an **unguarded** rendezvous relay at `rp` and present `cookie`.
@@ -633,12 +637,18 @@ pub async fn dial(rp: SocketAddr, cookie: &[u8]) -> Result<TcpStream> {
     Ok(stream)
 }
 
+/// [`dial_admitted_as`] without stating a side.
+pub async fn dial_admitted(rp: SocketAddr, cookie: &[u8]) -> Result<TcpStream> {
+    dial_admitted_as(rp, cookie, Side::Unstated).await
+}
+
 /// Dial an **admission-gated** relay: read its challenge, solve the puzzle, and present the
-/// solution together with the cookie. Returns the connected stream once admitted.
+/// solution together with the cookie and the `side` to be met as. Returns the connected stream
+/// once the response is sent.
 ///
 /// The proof-of-work solve is CPU-bound, so it runs on a blocking thread rather than
 /// stalling the async runtime.
-pub async fn dial_admitted(rp: SocketAddr, cookie: &[u8]) -> Result<TcpStream> {
+pub async fn dial_admitted_as(rp: SocketAddr, cookie: &[u8], side: Side) -> Result<TcpStream> {
     let mut stream = TcpStream::connect(rp).await?;
 
     // Receive the server's challenge.
@@ -664,10 +674,10 @@ pub async fn dial_admitted(rp: SocketAddr, cookie: &[u8]) -> Result<TcpStream> {
         .expect("solve task panicked")
         .ok_or(Error::MalformedAdmission)?;
 
-    // Respond: MODE_POW ‖ challenge ‖ proof_len(u16 BE) ‖ proof ‖ cookie.
+    // Respond: MODE_POW and side ‖ challenge ‖ proof_len(u16 BE) ‖ proof ‖ cookie.
     let proof_len = u16::try_from(solution.proof.len()).map_err(|_| Error::MalformedAdmission)?;
     let mut resp = Vec::with_capacity(1 + CHALLENGE_LEN + 2 + solution.proof.len() + cookie.len());
-    resp.push(MODE_POW);
+    resp.push(side.add_to(MODE_POW));
     resp.extend_from_slice(&arr);
     resp.extend_from_slice(&proof_len.to_be_bytes());
     resp.extend_from_slice(&solution.proof);
@@ -1145,6 +1155,9 @@ mod tests {
         // picks up a parked origin (draining the map) must still be admitted, not refused.
         let config = RelayConfig {
             capacity: 1,
+            // A full relay asks for a hard puzzle, which a debug build on a busy machine can
+            // take longer than the default limit to solve. This test is not about that limit.
+            handshake_timeout: Duration::from_secs(120),
             ..RelayConfig::default()
         };
         let rp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
