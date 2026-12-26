@@ -11,6 +11,7 @@ description = "S1: async transport, directory, and relay server that carry Gyre 
 [dependencies]
 gyre-sphinx = { path = "../gyre-sphinx" }
 gyre-obfs = { path = "../gyre-obfs" }
+socket2.workspace = true
 tokio.workspace = true
 quinn.workspace = true
 rustls.workspace = true

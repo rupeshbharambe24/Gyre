@@ -36,7 +36,7 @@ use gyre_cli::{
 };
 use gyre_net::tls::TlsStream;
 use gyre_net::{read_frame, read_frame_obfuscated, write_frame, write_frame_obfuscated};
-use gyre_shield::rendezvous::{dial_admitted_as, Side};
+use gyre_shield::rendezvous::{dial_admitted_as, joined, Side};
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 
@@ -189,21 +189,30 @@ where
         match tokio::time::timeout(cfg.attempt_timeout, attempt(relay)).await {
             Ok(Ok(done)) => return Ok((addr, done)),
             Ok(Err(e)) => eprintln!("gyre-reach: relay {addr} failed: {e}; trying next"),
-            Err(_) => eprintln!("gyre-reach: relay {addr} timed out; trying next"),
+            Err(_) => eprintln!(
+                "gyre-reach: no answer through relay {addr} in {} s. Is the origin running, with \
+                 the same cookie? Trying next",
+                cfg.attempt_timeout.as_secs()
+            ),
         }
     }
     Err(format!("all {} relay(s) failed", cfg.relays.len()))
 }
 
-/// Dial one relay as a client.
+/// Dial one relay as a client, and wait there until it joins us to an origin.
 async fn dial(relay: &RelayAddress, cfg: &ReachConfig) -> Result<TcpStream, String> {
     // The relay matches on this ID. It never gets the cookie the ID is made from.
     let id = rendezvous_id_for(&cfg.cookie, &relay.addr);
-    let stream = dial_admitted_as(relay.addr, &id, Side::Client)
+    let mut stream = dial_admitted_as(relay.addr, &id, Side::Client)
         .await
         .map_err(|e| format!("admission failed: {e}"))?;
-    let _ = tunnel::prepare(&stream); // it works without, only less well
-    Ok(stream)
+    match joined(&mut stream).await {
+        Ok(true) => Ok(stream),
+        Ok(false) => {
+            Err("the relay closed the connection. Is it full, or an older version?".to_string())
+        }
+        Err(e) => Err(format!("the relay ended the connection: {e}")),
+    }
 }
 
 /// Meet the origin at one relay, encrypted, with both sides having proved themselves.

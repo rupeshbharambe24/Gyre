@@ -9,7 +9,7 @@ use std::time::Duration;
 use gyre_cli::{rendezvous_id_for, secure};
 use gyre_net::tls::{Acceptor, Identity};
 use gyre_net::{read_frame, write_frame};
-use gyre_shield::rendezvous::{dial_admitted, RelayConfig, RendezvousRelay};
+use gyre_shield::rendezvous::{dial_admitted_as, joined, RelayConfig, RendezvousRelay, Side};
 use tokio::net::TcpListener;
 
 #[tokio::test]
@@ -33,11 +33,14 @@ async fn a_client_fails_over_to_a_live_relay_when_one_is_dead() {
     tokio::spawn(async move {
         let key = rendezvous_id_for(cookie, &live_addr);
         loop {
-            let Ok(stream) = dial_admitted(live_addr, &key).await else {
+            let Ok(mut stream) = dial_admitted_as(live_addr, &key, Side::Origin).await else {
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 continue;
             };
-            let Ok(Some(mut stream)) = secure::accept(stream, &acceptor, cookie).await else {
+            if !matches!(secure::wait_for_client(&mut stream).await, Ok(true)) {
+                continue;
+            }
+            let Ok(mut stream) = secure::accept(stream, &acceptor, cookie).await else {
                 continue;
             };
             if let Ok(Some(request)) = read_frame(&mut stream).await {
@@ -55,7 +58,8 @@ async fn a_client_fails_over_to_a_live_relay_when_one_is_dead() {
     for &rzv in &pool {
         let key = rendezvous_id_for(cookie, &rzv);
         let attempt = async {
-            let stream = dial_admitted(rzv, &key).await.ok()?;
+            let mut stream = dial_admitted_as(rzv, &key, Side::Client).await.ok()?;
+            joined(&mut stream).await.ok().filter(|&joined| joined)?;
             let mut stream = secure::connect(stream, cookie, pinned).await.ok()?;
             write_frame(&mut stream, b"hi").await.ok()?;
             read_frame(&mut stream).await.ok().flatten()

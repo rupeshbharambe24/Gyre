@@ -10,11 +10,11 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::{empty_dir, run, Origin, Relay, COOKIE};
+use common::{collect, empty_dir, run, Origin, Relay, COOKIE};
 use gyre_cli::address::RelayAddress;
 use gyre_cli::{rendezvous_id_for, tunnel};
 use gyre_net::{read_frame, tls, write_frame};
-use gyre_shield::rendezvous::{dial_admitted_as, Side};
+use gyre_shield::rendezvous::{dial_admitted_as, joined, RelayConfig, Side};
 
 /// Long enough for a busy machine, short enough that a hang fails the test.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -87,15 +87,8 @@ impl Listening {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let (stdout, errors) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
-        let stderr = Arc::new(Mutex::new(String::new()));
-        let log = stderr.clone();
-        thread::spawn(move || {
-            for line in BufReader::new(errors).lines().map_while(Result::ok) {
-                eprintln!("{line}");
-                *log.lock().unwrap() += &(line + "\n");
-            }
-        });
+        let stdout = child.stdout.take().unwrap();
+        let stderr = collect(child.stderr.take().unwrap());
         let (found, addr) = mpsc::channel();
         thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
@@ -310,9 +303,10 @@ fn a_client_that_does_not_know_the_cookie_never_reaches_the_service() {
 
     tokio::runtime::Runtime::new().unwrap().block_on(async {
         let id = rendezvous_id_for(COOKIE.as_bytes(), &relay.addr);
-        let stream = dial_admitted_as(relay.addr, &id, Side::Client)
+        let mut stream = dial_admitted_as(relay.addr, &id, Side::Client)
             .await
             .unwrap();
+        assert!(joined(&mut stream).await.unwrap());
         let mut stream = tls::connect(stream, address.fingerprint.unwrap())
             .await
             .unwrap();
@@ -326,6 +320,76 @@ fn a_client_that_does_not_know_the_cookie_never_reaches_the_service() {
     // With the cookie, the same origin does connect.
     assert_echoes(&mut Listening::start(&origin).connect(), b"hello");
     assert_eq!(service.connections(), 1);
+}
+
+/// While an origin is away, clients come and give up. It must not have to work through them
+/// when it returns.
+#[test]
+fn clients_that_gave_up_do_not_hold_up_the_next() {
+    let relay = Relay::start();
+    let service = Service::start(echo);
+    let keys = empty_dir("gave-up");
+    let forward = ["--forward", &service.addr.to_string()].map(str::to_string);
+    let forward = [forward[0].as_str(), forward[1].as_str()];
+    let address = Origin::start(&relay, &keys, &forward).address.clone();
+    for _ in 0..3 {
+        let client = run(
+            env!("CARGO_BIN_EXE_gyre-reach"),
+            &[
+                "--rendezvous",
+                &address,
+                "--cookie",
+                COOKIE,
+                "--attempt-timeout-secs",
+                "2",
+            ],
+        );
+        assert!(!client.success);
+    }
+    let origin = Origin::start(&relay, &keys, &forward);
+    let client = Listening::start(&origin);
+    let mut stream = client.connect();
+    assert_echoes(&mut stream, b"my turn");
+    assert_eq!(*origin.stderr.lock().unwrap(), "", "it met someone else");
+}
+
+/// Strangers who learn the relay-visible ID can be joined to the origin and say nothing.
+#[test]
+fn silent_strangers_do_not_keep_clients_out() {
+    let relay = Relay::start();
+    let service = Service::start(echo);
+    let origin = service.origin(&relay, "silent", &[]);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _strangers: Vec<_> = (0..8)
+        .map(|_| {
+            runtime.block_on(async {
+                let id = rendezvous_id_for(COOKIE.as_bytes(), &relay.addr);
+                let dial = dial_admitted_as(relay.addr, &id, Side::Client);
+                let mut stream = dial.await.unwrap();
+                assert!(joined(&mut stream).await.unwrap());
+                stream
+            })
+        })
+        .collect();
+    assert_echoes(&mut Listening::start(&origin).connect(), b"let me in");
+}
+
+#[test]
+fn an_origin_that_is_always_refused_says_so_and_slows_down() {
+    let full = Relay::with(RelayConfig {
+        capacity: 0,
+        ..RelayConfig::default()
+    });
+    let origin = Origin::start(&full, &empty_dir("refused"), &[]);
+    thread::sleep(Duration::from_secs(6));
+    let attempts = full.connections();
+    let complaints = origin.stderr.lock().unwrap().clone();
+    assert!(
+        complaints.contains("closed the connection at once"),
+        "{complaints}"
+    );
+    // Four at a time, after 0, 0.5, 1.5, 3.5 and 7.5 seconds.
+    assert!((4..=20).contains(&attempts), "{attempts} attempts");
 }
 
 #[test]
@@ -391,6 +455,13 @@ fn contradictory_or_incomplete_options_are_refused() {
         ),
         (origin, &["--forward", "8080"], "host:port"),
         (origin, &["--forward"], "--forward"),
+        (origin, &["--forward", "http://127.0.0.1:80"], "host:port"),
+        (
+            origin,
+            &["--forward", "127.0.0.1:1", "--forward", "127.0.0.1:2"],
+            "once",
+        ),
+        (origin, &["--max-connections"], "--max-connections"),
         (origin, &["--forward=127.0.0.1:1"], "--forward"),
         (origin, &["--max-connections", "0"], "--max-connections"),
         (

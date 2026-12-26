@@ -61,6 +61,21 @@ pub mod tls;
 // Wire framing: a u32 big-endian length prefix followed by that many bytes.
 // ---------------------------------------------------------------------------
 
+/// Prepare a connection that carries someone's session, perhaps idle for a long time.
+///
+/// Small pieces are sent at once, because this may be someone typing. And the system checks an
+/// idle connection every so often: if the other machine has vanished without closing it, the
+/// connection ends with an error instead of staying open forever.
+///
+/// Best effort: without these settings a connection still works, only less well.
+pub fn prepare_session(stream: &TcpStream) {
+    let checks = socket2::TcpKeepalive::new()
+        .with_time(Duration::from_secs(60))
+        .with_interval(Duration::from_secs(15));
+    let _ = stream.set_nodelay(true);
+    let _ = socket2::SockRef::from(stream).set_tcp_keepalive(&checks);
+}
+
 /// Write one length-prefixed frame and flush it.
 pub async fn write_frame<W: AsyncWrite + Unpin>(w: &mut W, bytes: &[u8]) -> Result<()> {
     let len = u32::try_from(bytes.len()).map_err(|_| Error::FrameTooLarge(bytes.len()))?;

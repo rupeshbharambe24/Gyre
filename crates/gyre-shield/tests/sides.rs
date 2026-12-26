@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use gyre_net::{read_frame, write_frame};
 use gyre_shield::rendezvous::{
-    dial_admitted, dial_admitted_as, RelayConfig, RendezvousRelay, Side,
+    dial_admitted, dial_admitted_as, joined, RelayConfig, RendezvousRelay, Side,
 };
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
@@ -39,8 +39,21 @@ async fn wait_for_parked(relay: &RendezvousRelay, expected: usize) {
     panic!("expected {expected} parked, found {}", relay.parked());
 }
 
-/// Send `words` on one connection and expect them on the other.
+/// The relay says that somebody is there.
+async fn assert_told(stream: &mut TcpStream) {
+    let told = timeout(Duration::from_secs(5), joined(stream)).await;
+    assert!(told.expect("the relay said nothing").unwrap());
+}
+
+/// Both have been told that they are joined, and what one sends reaches the other.
 async fn assert_joined(from: &mut TcpStream, to: &mut TcpStream, words: &[u8]) {
+    assert_told(from).await;
+    assert_told(to).await;
+    assert_passes(from, to, words).await;
+}
+
+/// Send `words` on one connection and expect them on the other.
+async fn assert_passes(from: &mut TcpStream, to: &mut TcpStream, words: &[u8]) {
     write_frame(from, words).await.unwrap();
     let got = timeout(Duration::from_secs(5), read_frame(to))
         .await
@@ -74,27 +87,99 @@ async fn an_origin_can_keep_several_connections_waiting() {
     assert_joined(&mut second, &mut origin_b, b"from the second").await;
 }
 
+/// Anyone may give up waiting: a client after its time limit, an origin when it restarts.
 #[tokio::test]
 async fn a_peer_that_hung_up_while_waiting_is_skipped() {
-    let (relay, addr) = relay(RelayConfig::default()).await;
-    drop(park(&relay, addr, Side::Origin).await);
-    let mut alive = park(&relay, addr, Side::Origin).await;
+    for (waits, arrives) in [(Side::Origin, Side::Client), (Side::Client, Side::Origin)] {
+        let (relay, addr) = relay(RelayConfig::default()).await;
+        for _ in 0..3 {
+            drop(park(&relay, addr, waits).await);
+        }
+        let mut alive = park(&relay, addr, waits).await;
 
-    let mut client = dial_admitted_as(addr, ID, Side::Client).await.unwrap();
-    assert_joined(&mut client, &mut alive, b"hello").await;
-    assert_eq!(relay.parked(), 0, "the dead one must be gone too");
+        let mut arrived = dial_admitted_as(addr, ID, arrives).await.unwrap();
+        assert_joined(&mut arrived, &mut alive, b"hello").await;
+        assert_eq!(relay.parked(), 0, "the dead ones must be gone too");
+    }
 }
 
-/// A client may start talking before it is met. That must not make it look closed, and what
-/// it said must still arrive.
+/// A peer that is told too early would start talking, and then the relay could no longer
+/// notice that it left.
+#[tokio::test]
+async fn a_waiting_peer_is_told_nothing_until_it_is_joined() {
+    let (relay, addr) = relay(RelayConfig::default()).await;
+    let mut client = park(&relay, addr, Side::Client).await;
+    let early = timeout(Duration::from_millis(300), joined(&mut client)).await;
+    assert!(early.is_err(), "told {early:?} with nobody there");
+    let mut origin = dial_admitted_as(addr, ID, Side::Origin).await.unwrap();
+    assert_joined(&mut client, &mut origin, b"now").await;
+}
+
+#[tokio::test]
+async fn peers_that_hung_up_do_not_fill_the_relay() {
+    let (relay, addr) = relay(RelayConfig {
+        capacity: 2,
+        // Puzzles are hard on a nearly full relay, and slow in a debug build.
+        handshake_timeout: Duration::from_secs(120),
+        ..RelayConfig::default()
+    })
+    .await;
+    for id in [b"one", b"two"] {
+        let before = relay.parked();
+        let gone = dial_admitted_as(addr, id, Side::Client).await.unwrap();
+        wait_for_parked(&relay, before + 1).await;
+        drop(gone);
+    }
+    let mut origin = dial_admitted_as(addr, ID, Side::Origin).await.unwrap();
+    wait_for_parked(&relay, 1).await;
+    let mut client = dial_admitted_as(addr, ID, Side::Client).await.unwrap();
+    assert_joined(&mut client, &mut origin, b"there is room").await;
+}
+
+/// Some systems report a connection that was reset before it was accepted as an error of the
+/// listener. Anyone can cause that, so it must not stop the relay.
+#[tokio::test]
+async fn connections_reset_at_once_do_not_stop_the_relay() {
+    let (relay, addr) = relay(RelayConfig::default()).await;
+    let resets: Vec<_> = (0..200)
+        .map(|_| {
+            std::thread::spawn(move || {
+                if let Ok(stream) = std::net::TcpStream::connect(addr) {
+                    socket2::SockRef::from(&stream)
+                        .set_linger(Some(Duration::ZERO))
+                        .unwrap();
+                }
+            })
+        })
+        .collect();
+    for reset in resets {
+        reset.join().unwrap();
+    }
+    let mut origin = park(&relay, addr, Side::Origin).await;
+    let mut client = dial_admitted_as(addr, ID, Side::Client).await.unwrap();
+    assert_joined(&mut client, &mut origin, b"still here").await;
+}
+
+/// Tunnels can be idle for a long time. The system must notice when the other machine is gone.
+#[tokio::test]
+async fn a_dialled_connection_is_prompt_and_checks_that_the_peer_exists() {
+    let (_relay, addr) = relay(RelayConfig::default()).await;
+    let stream = dial_admitted_as(addr, ID, Side::Origin).await.unwrap();
+    assert!(stream.nodelay().unwrap());
+    assert!(socket2::SockRef::from(&stream).keepalive().unwrap());
+}
+
+/// A peer that does not state its side is told nothing, so it may start talking before it is
+/// met. That must not make it look closed, and what it said must still arrive.
 #[tokio::test]
 async fn a_client_that_speaks_while_waiting_is_still_met() {
     let (relay, addr) = relay(RelayConfig::default()).await;
-    let mut client = park(&relay, addr, Side::Client).await;
+    let mut client = park(&relay, addr, Side::Unstated).await;
     write_frame(&mut client, b"early").await.unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
 
     let mut origin = dial_admitted_as(addr, ID, Side::Origin).await.unwrap();
+    assert_told(&mut origin).await;
     let got = timeout(Duration::from_secs(5), read_frame(&mut origin)).await;
     assert_eq!(got.unwrap().unwrap().as_deref(), Some(b"early".as_slice()));
 }
@@ -138,7 +223,9 @@ async fn a_peer_that_does_not_state_its_side_meets_either() {
     for side in [Side::Origin, Side::Client] {
         let mut waiting = park(&relay, addr, side).await;
         let mut unstated = dial_admitted(addr, ID).await.unwrap();
-        assert_joined(&mut unstated, &mut waiting, b"hello").await;
+        assert_told(&mut waiting).await;
+        // It is not told, because a program that knows nothing of sides would misread it.
+        assert_passes(&mut waiting, &mut unstated, b"hello").await;
     }
 }
 

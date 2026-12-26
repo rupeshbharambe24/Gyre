@@ -105,10 +105,13 @@ pub fn flag(args: &[String], name: &str) -> Option<String> {
 }
 
 /// Read a `--flag value` argument whose absence changes what the program does. The flag without
-/// a usable value is an error, so that an unset shell variable is not mistaken for no flag.
+/// a usable value is an error, so that an unset shell variable is not mistaken for no flag. So is
+/// giving it twice, because only one can be used.
 pub fn flag_with_value(args: &[String], name: &str) -> Result<Option<String>, String> {
-    if !args.iter().any(|a| a == name) {
-        return Ok(None);
+    match args.iter().filter(|a| *a == name).count() {
+        0 => return Ok(None),
+        1 => {}
+        _ => return Err(format!("{name} can be given only once")),
     }
     match flag(args, name) {
         Some(value) if !value.is_empty() && !value.starts_with("--") => Ok(Some(value)),
@@ -492,6 +495,7 @@ mod tests {
             &["--forward"][..],
             &["--forward", ""],
             &["--forward", "--cookie", "x"],
+            &["--forward", "a:1", "--forward", "b:2"],
         ] {
             assert!(read(bad).is_err(), "{bad:?}");
         }

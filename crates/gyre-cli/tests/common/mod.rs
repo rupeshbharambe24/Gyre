@@ -36,6 +36,10 @@ type Copying = Arc<Mutex<Vec<AbortHandle>>>;
 
 impl Relay {
     pub fn start() -> Self {
+        Self::with(RelayConfig::default())
+    }
+
+    pub fn with(config: RelayConfig) -> Self {
         let recording = Recording::default();
         let copying = Copying::default();
         let (log, tasks) = (recording.clone(), copying.clone());
@@ -48,7 +52,7 @@ impl Relay {
             runtime.block_on(async move {
                 let relay = TcpListener::bind("127.0.0.1:0").await.unwrap();
                 let relay_addr = relay.local_addr().unwrap();
-                tokio::spawn(RendezvousRelay::guarded(RelayConfig::default()).serve(relay));
+                tokio::spawn(RendezvousRelay::guarded(config).serve(relay));
 
                 let recorder = TcpListener::bind("127.0.0.1:0").await.unwrap();
                 ready.send(recorder.local_addr().unwrap()).unwrap();
@@ -135,6 +139,21 @@ pub struct Origin {
     pub address: String,
     /// The same, for every relay it parks on.
     pub addresses: Vec<String>,
+    /// What it has complained about so far.
+    pub stderr: Arc<Mutex<String>>,
+}
+
+/// Collect what a program writes to its standard error, and pass it on.
+pub fn collect(errors: std::process::ChildStderr) -> Arc<Mutex<String>> {
+    let collected = Arc::new(Mutex::new(String::new()));
+    let log = collected.clone();
+    std::thread::spawn(move || {
+        for line in BufReader::new(errors).lines().map_while(Result::ok) {
+            eprintln!("{line}");
+            *log.lock().unwrap() += &(line + "\n");
+        }
+    });
+    collected
 }
 
 impl Origin {
@@ -159,14 +178,17 @@ impl Origin {
             .arg(key_dir)
             .args(extra)
             .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()
             .unwrap();
+        let stderr = collect(child.stderr.take().unwrap());
         let lines = BufReader::new(child.stdout.take().unwrap()).lines();
         // From here on a panic stops the program too.
         let mut origin = Self {
             child,
             address: String::new(),
             addresses: Vec::new(),
+            stderr,
         };
         // Read on a thread, to the end: the origin must never block on a full pipe, and an
         // origin that prints no address must fail the test rather than hang it.

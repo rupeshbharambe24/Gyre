@@ -12,8 +12,8 @@
 //! gyre-origin --rendezvous 203.0.113.7:9500 --rendezvous 198.51.100.4:9500 --cookie svc ...
 //! ```
 //!
-//! With `--forward`, clients that know the cookie reach that TCP service, and nobody else can.
-//! The service sees all of them as coming from this machine, so anything that trusts local
+//! With `--forward`, clients that know the cookie reach that TCP service through the relay. The
+//! service sees all of them as coming from this machine, so anything that trusts local
 //! connections will trust them. Without it, the origin only answers messages with `--reply`,
 //! which is enough to try the relay out.
 //!
@@ -38,7 +38,7 @@ use gyre_cli::address::RelayAddress;
 use gyre_cli::keys::load_or_create;
 use gyre_cli::mode::{cookie_from_args, mode_from_args, Mode};
 use gyre_cli::{
-    flag, flag_or, flag_with_value, flags, obfuscator, rendezvous_id_for, secure, tunnel, Session,
+    flag, flag_with_value, flags, obfuscator, rendezvous_id_for, secure, tunnel, Session,
 };
 use gyre_net::tls::Acceptor;
 use gyre_net::{read_frame_obfuscated, write_frame_obfuscated};
@@ -47,12 +47,14 @@ use tokio::net::TcpStream;
 use tokio::sync::Semaphore;
 use tokio::time::{sleep, timeout, Instant};
 
-/// Connections kept waiting on each relay, so that clients who arrive together are all met at
-/// once. A client who finds none waiting is met a few round trips later.
+/// Connections kept waiting on each relay, so that clients who arrive together are met at once.
+/// Each is replaced as soon as it is used; clients who find none wait in line for the next.
 const WAITING: usize = 4;
 
-/// The pause after a relay refuses or drops a connection, before trying again.
-const RETRY: Duration = Duration::from_millis(500);
+/// The pause after a relay cannot be reached or refuses a connection. It doubles each time, up
+/// to [`LONGEST_PAUSE`].
+const FIRST_PAUSE: Duration = Duration::from_millis(500);
+const LONGEST_PAUSE: Duration = Duration::from_secs(8);
 
 /// What clients get.
 enum Service {
@@ -96,9 +98,13 @@ fn start(args: &[String]) -> Result<Vec<tokio::task::JoinHandle<()>>, String> {
     let relays = relays_from_args(args)?;
     let cookie = cookie_from_args(args, &mode)?;
     let service = service_from_args(args, &mode)?;
-    let max_connections = match flag_or(args, "--max-connections", 64)? {
-        0 => return Err("--max-connections must be at least 1".to_string()),
-        n => n,
+    let max_connections = match flag_with_value(args, "--max-connections")? {
+        None => 64,
+        Some(n) => n
+            .parse()
+            .ok()
+            .filter(|&n| n > 0)
+            .ok_or_else(|| format!("--max-connections {n:?} is not a number above 0"))?,
     };
     let key_dir = PathBuf::from(flag(args, "--key-dir").unwrap_or("gyre-origin-keys".into()));
     if args.iter().any(|a| a == "--auth") {
@@ -197,59 +203,75 @@ fn relays_from_args(args: &[String]) -> Result<Vec<SocketAddr>, String> {
 }
 
 /// Keep connections waiting on one relay forever, and serve each client that arrives in its own
-/// task. Transient relay failures back off and retry so the origin re-appears when the relay
-/// recovers.
+/// task.
 async fn serve_relay(relay: SocketAddr, acceptor: Option<Acceptor>, cfg: Arc<OriginConfig>) {
     // The relay matches on this ID. It never gets the cookie the ID is made from.
     let id = rendezvous_id_for(&cfg.cookie, &relay);
     let places = Arc::new(Semaphore::new(cfg.max_connections));
-    let waiting = Arc::new(Semaphore::new(WAITING));
 
-    loop {
-        let place = places.clone().acquire_owned().await.expect("never closed");
-        let wait = waiting.clone().acquire_owned().await.expect("never closed");
-        let stream = park(relay, &id).await;
-
+    let mut waiting = Vec::new();
+    for n in 0..WAITING {
+        let (id, places) = (id.clone(), places.clone());
         let (acceptor, cfg) = (acceptor.clone(), cfg.clone());
-        tokio::spawn(async move {
-            let parked_at = Instant::now();
-            let arrived = secure::client_arrived(&stream).await;
-            if !matches!(arrived, Ok(true)) && parked_at.elapsed() < RETRY {
-                // The relay will not have us just now. Do not solve puzzles in a tight loop.
-                sleep(RETRY).await;
+        waiting.push(tokio::spawn(async move {
+            loop {
+                let place = places.clone().acquire_owned().await.expect("never closed");
+                // They all meet the same problems, so only the first one mentions them.
+                let client = next_client(relay, &id, n == 0).await;
+                let (acceptor, cfg) = (acceptor.clone(), cfg.clone());
+                tokio::spawn(async move {
+                    match serve_client(client, acceptor, &cfg).await {
+                        Ok(Some(what)) => println!("  [{relay}] {what}"),
+                        Ok(None) => {}
+                        Err(e) => eprintln!("gyre-origin [{relay}]: {e}"),
+                    }
+                    drop(place);
+                });
             }
-            drop(wait); // another connection can take over the waiting
-            let served = match arrived {
-                Ok(true) => serve_client(stream, acceptor, &cfg).await,
-                Ok(false) => Ok(None), // the relay closed it, as it does after a while
-                Err(e) => Err(format!("{e}; parking again")),
-            };
-            match served {
-                Ok(Some(what)) => println!("  [{relay}] {what}"),
-                Ok(None) => {}
-                Err(e) => eprintln!("gyre-origin [{relay}]: {e}"),
-            }
-            drop(place);
-        });
+        }));
+    }
+    for task in waiting {
+        let _ = task.await;
     }
 }
 
-/// Leave one connection waiting at the relay. Tries until it works.
-async fn park(relay: SocketAddr, id: &[u8]) -> TcpStream {
+/// Wait at the relay until a client is there. Whatever goes wrong, it tries again, so that the
+/// origin re-appears when the relay recovers.
+async fn next_client(relay: SocketAddr, id: &[u8], mention_problems: bool) -> TcpStream {
+    let mut pause = FIRST_PAUSE;
     loop {
         // Bound the attempt: a relay that accepts the connection but stalls (or is malicious)
         // must not hang this task forever — the difficulty cap in `dial_admitted_as` stops an
         // infinite solve, and this timeout stops a stalled handshake.
         let dial = dial_admitted_as(relay, id, Side::Origin);
-        match timeout(Duration::from_secs(20), dial).await {
-            Ok(Ok(stream)) => {
-                let _ = tunnel::prepare(&stream); // it works without, only less well
-                return stream;
+        let problem = match timeout(Duration::from_secs(20), dial).await {
+            Ok(Ok(mut stream)) => {
+                let since = Instant::now();
+                let result = secure::wait_for_client(&mut stream).await;
+                let waited = since.elapsed() > FIRST_PAUSE;
+                if waited {
+                    pause = FIRST_PAUSE; // the relay did take us
+                }
+                match result {
+                    Ok(true) => return stream,
+                    Ok(false) if waited => continue, // relays end every wait after a while
+                    Ok(false) => "the relay closed the connection at once. Is it full, or an \
+                                  older version?"
+                        .to_string(),
+                    Err(e) => e.to_string(),
+                }
             }
-            Ok(Err(e)) => eprintln!("gyre-origin [{relay}]: park failed: {e}; retrying"),
-            Err(_) => eprintln!("gyre-origin [{relay}]: park timed out; retrying"),
+            Ok(Err(e)) => format!("could not wait at the relay: {e}"),
+            Err(_) => "the relay did not finish admitting us in 20 s".to_string(),
+        };
+        if mention_problems {
+            eprintln!(
+                "gyre-origin [{relay}]: {problem}; trying again in {} s",
+                pause.as_secs_f32()
+            );
         }
-        sleep(RETRY).await;
+        sleep(pause).await;
+        pause = (pause * 2).min(LONGEST_PAUSE);
     }
 }
 
@@ -260,7 +282,9 @@ async fn serve_client(
     cfg: &OriginConfig,
 ) -> Result<Option<String>, String> {
     let Some(acceptor) = acceptor else {
-        let served = serve_insecure(stream, cfg).await?;
+        let served = timeout(secure::EXCHANGE_TIMEOUT, serve_insecure(stream, cfg))
+            .await
+            .map_err(|_| "a peer took too long".to_string())??;
         return Ok(served.map(|bytes| format!("answered a message ({bytes} bytes)")));
     };
     let rejected = |e| format!("rejected a peer: {e}");
@@ -273,10 +297,7 @@ async fn serve_client(
         }
         Service::Forward(service) => {
             let client = secure::accept(stream, &acceptor, &cfg.cookie).await;
-            let Some(client) = client.map_err(rejected)? else {
-                return Ok(None);
-            };
-            match tunnel::serve(client, service).await {
+            match tunnel::serve(client.map_err(rejected)?, service).await {
                 Ok(Some(tunnel::Carried { up, down })) => Ok(Some(format!(
                     "carried a connection ({up} bytes in, {down} bytes out)"
                 ))),

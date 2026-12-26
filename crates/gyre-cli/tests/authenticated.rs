@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use gyre_cli::rendezvous_id_for;
 use gyre_cli::secure::{
-    accept, answer, connect, Error, EXCHANGE_TIMEOUT, HANDSHAKE_TIMEOUT, PARK_LIMIT,
+    accept, answer, connect, wait_for_client, Error, EXCHANGE_TIMEOUT, HANDSHAKE_TIMEOUT,
+    PARK_LIMIT,
 };
 use gyre_net::tls::{self, Acceptor, Identity};
 use gyre_net::{read_frame, write_frame};
@@ -44,7 +45,7 @@ async fn a_client_that_knows_the_cookie_is_accepted_and_messages_flow() {
     let (c, s) = pair().await;
     let (acceptor, pinned) = origin();
     let served = tokio::spawn(async move {
-        let mut stream = accept(s, &acceptor, COOKIE).await.unwrap().unwrap();
+        let mut stream = accept(s, &acceptor, COOKIE).await.unwrap();
         let request = read_frame(&mut stream).await.unwrap().unwrap();
         write_frame(&mut stream, b"the answer").await.unwrap();
         request
@@ -168,14 +169,12 @@ async fn a_peer_that_stalls_is_dropped_after_ten_seconds() {
     assert_eq!(started.elapsed().as_secs(), 10);
 }
 
-// A parked connection and one joined to a peer that says nothing look the same from here, so
-// the origin has to give up on both in the end.
+// Relays end a wait sooner than this. One that never does has probably disappeared.
 #[tokio::test(start_paused = true)]
-async fn a_silent_connection_is_given_up_after_two_minutes() {
-    let (_c, s) = pair().await;
-    let (acceptor, _) = origin();
+async fn a_relay_that_says_nothing_is_given_up_after_two_minutes() {
+    let (_relay, mut s) = pair().await;
     let started = tokio::time::Instant::now();
-    let result = accept(s, &acceptor, COOKIE).await.map(|_| ());
+    let result = wait_for_client(&mut s).await;
     assert!(matches!(result, Err(Error::Silent)), "got {result:?}");
     assert_eq!(started.elapsed(), PARK_LIMIT);
     assert_eq!(PARK_LIMIT, Duration::from_secs(120));
@@ -215,10 +214,9 @@ async fn a_client_that_stalls_after_its_proof_is_dropped() {
 
 #[tokio::test]
 async fn a_relay_that_closes_first_is_not_an_error() {
-    let (c, s) = pair().await;
-    let (acceptor, _) = origin();
-    drop(c);
-    assert!(accept(s, &acceptor, COOKIE).await.unwrap().is_none());
+    let (relay, mut s) = pair().await;
+    drop(relay);
+    assert!(!wait_for_client(&mut s).await.unwrap());
 }
 
 #[tokio::test]

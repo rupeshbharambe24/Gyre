@@ -10,7 +10,6 @@ use std::time::Duration;
 
 use gyre_net::tls::TlsStream;
 use gyre_net::{read_frame, write_frame};
-use socket2::{SockRef, TcpKeepalive};
 use tokio::io::{copy_bidirectional, AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
@@ -40,24 +39,17 @@ pub struct Carried {
     pub down: u64,
 }
 
-/// Prepare a connection to a relay for carrying a tunnel.
-///
-/// Small pieces are sent at once, because this may be someone typing. And the system checks an
-/// idle connection every so often: if the other machine has vanished without closing it, the
-/// connection ends with an error instead of holding its place forever.
-pub fn prepare(stream: &TcpStream) -> std::io::Result<()> {
-    stream.set_nodelay(true)?;
-    let checks = TcpKeepalive::new()
-        .with_time(Duration::from_secs(60))
-        .with_interval(Duration::from_secs(15));
-    SockRef::from(stream).set_tcp_keepalive(&checks)
-}
-
 /// Check that a service is written `host:port`. The name is looked up for each connection, so
 /// the service does not have to be running yet.
 pub fn check_service(service: &str) -> Result<(), String> {
     match service.rsplit_once(':') {
-        Some((host, port)) if !host.is_empty() && matches!(port.parse::<u16>(), Ok(1..)) => Ok(()),
+        Some((host, port))
+            if !host.is_empty()
+                && !host.contains('/') // a web address, not a host
+                && matches!(port.parse::<u16>(), Ok(1..)) =>
+        {
+            Ok(())
+        }
         _ => Err(format!("{service:?} is not host:port")),
     }
 }
@@ -137,7 +129,7 @@ pub async fn join<S>(mut local: TcpStream, mut tunnel: TlsStream<S>) -> std::io:
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let _ = local.set_nodelay(true); // as in `prepare`
+    let _ = local.set_nodelay(true); // small pieces may be someone typing
     let result = copy_bidirectional(&mut local, &mut tunnel).await;
     if result.is_err() {
         let _ = local.set_zero_linger();
@@ -148,16 +140,6 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn a_prepared_connection_is_prompt_and_notices_a_vanished_peer() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let stream = TcpStream::connect(addr).await.unwrap();
-        assert!(!stream.nodelay().unwrap() && !SockRef::from(&stream).keepalive().unwrap());
-        prepare(&stream).unwrap();
-        assert!(stream.nodelay().unwrap() && SockRef::from(&stream).keepalive().unwrap());
-    }
 
     #[test]
     fn listening_for_other_machines_is_pointed_out() {

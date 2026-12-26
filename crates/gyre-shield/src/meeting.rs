@@ -89,20 +89,20 @@ impl<S> Waiting<S> {
     }
 
     /// Remove and return the connection that has waited longest under `cookie` among those that
-    /// may meet `side`. Any found closed on the way are dropped.
+    /// may meet `side`, and its own side. Any found closed on the way are dropped.
     pub(crate) fn take(
         &mut self,
         cookie: &Cookie,
         side: Side,
         is_open: impl Fn(&S) -> bool,
-    ) -> Option<S> {
+    ) -> Option<(S, Side)> {
         let line = self.by_cookie.get_mut(cookie)?;
         let mut met = None;
         while let Some(next) = line.iter().position(|parked| side.meets(parked.side)) {
             let parked = line.remove(next).expect("the position was just found");
             self.count -= 1;
             if is_open(&parked.stream) {
-                met = Some(parked.stream);
+                met = Some((parked.stream, parked.side));
                 break;
             }
         }
@@ -112,11 +112,12 @@ impl<S> Waiting<S> {
         met
     }
 
-    /// Drop every connection that has waited for `limit` or longer. Returns how many.
-    pub(crate) fn drop_older_than(&mut self, limit: Duration) -> usize {
+    /// Drop every connection that has waited for `limit` or longer, or is closed. Returns how
+    /// many.
+    pub(crate) fn sweep(&mut self, limit: Duration, is_open: impl Fn(&S) -> bool) -> usize {
         let before = self.count;
         self.by_cookie.retain(|_, line| {
-            line.retain(|parked| parked.since.elapsed() < limit);
+            line.retain(|parked| parked.since.elapsed() < limit && is_open(&parked.stream));
             !line.is_empty()
         });
         self.count = self.by_cookie.values().map(VecDeque::len).sum();

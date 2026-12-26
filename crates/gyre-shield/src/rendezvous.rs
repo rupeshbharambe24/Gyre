@@ -7,7 +7,8 @@
 //!
 //! A peer may say which [`Side`] it is. Then the relay joins it only to the other side, so any
 //! number of clients and origins can use one cookie at once: each kind waits in line for the
-//! other.
+//! other. The relay tells both when they are joined ([`joined`]), and until then they say
+//! nothing. That lets it notice when someone gives up waiting.
 //!
 //! The relay is a meeting point, not a middlebox. The origin only ever makes an *outbound*
 //! connection, so clients and the public never learn where it is. The relay does see the
@@ -43,14 +44,14 @@
 //!   evicts any stream that has waited longer than `parked_ttl` without a peer, so a patient
 //!   attacker cannot hold the map full with admitted-but-idle parks.
 
+use std::mem::MaybeUninit;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
-use gyre_net::{read_frame, write_frame};
-use tokio::io::{copy_bidirectional, ReadBuf};
+use gyre_net::{prepare_session, read_frame, write_frame};
+use tokio::io::{copy_bidirectional, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
@@ -70,6 +71,9 @@ pub use crate::meeting::Side;
 /// and which [`Side`] it is.
 const MODE_POW: u8 = 0x01;
 const MODE_TOKEN: u8 = 0x02;
+
+/// What the relay sends to a peer that stated its side, once it has been joined to another.
+const JOINED: u8 = 0x01;
 
 /// The largest puzzle difficulty a *client* will accept from a relay before refusing to solve.
 ///
@@ -346,16 +350,29 @@ impl RendezvousRelay {
                     let reaped = waiting
                         .lock()
                         .expect("rendezvous map not poisoned")
-                        .drop_older_than(parked_ttl);
+                        .sweep(parked_ttl, is_open);
                     if reaped > 0 {
-                        eprintln!("[rendezvous] reaped {reaped} stale parked stream(s)");
+                        eprintln!("[rendezvous] reaped {reaped} stale or closed stream(s)");
                     }
                 }
             });
         }
 
         loop {
-            let (stream, _peer) = listener.accept().await?;
+            let stream = match listener.accept().await {
+                Ok((stream, _peer)) => stream,
+                Err(e) => {
+                    // Never a reason to stop, because that would cut every session. If a peer
+                    // hung up before it was accepted, there is nothing to wait for. Anything
+                    // else is usually too many open files, which needs some to close.
+                    use std::io::ErrorKind::{ConnectionAborted, ConnectionReset};
+                    if !matches!(e.kind(), ConnectionAborted | ConnectionReset) {
+                        eprintln!("[rendezvous] could not accept a connection: {e}");
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                    continue;
+                }
+            };
 
             // Bound concurrent handshakes: take a permit before spawning, and drop the
             // connection immediately if the gate is already saturated. The permit is held
@@ -554,8 +571,7 @@ async fn handle(
     permit: Option<OwnedSemaphorePermit>,
     mut stream: TcpStream,
 ) -> Result<()> {
-    // Pass small pieces on at once: the two ends may be waiting for each other's.
-    let _ = stream.set_nodelay(true);
+    prepare_session(&stream);
 
     // Gate first (if configured), then the cookie logic is identical for both relays.
     //
@@ -592,13 +608,17 @@ async fn handle(
 
     // Meet whoever is waiting, or wait. One lock covers both, so that two peers arriving at
     // the same moment cannot miss each other.
-    let mut peer = {
+    let (mut peer, peer_side) = {
         let mut waiting = relay.waiting.lock().expect("rendezvous map not poisoned");
         match waiting.take(&cookie, side, is_open) {
             Some(peer) => peer,
             None => {
                 // Nobody to meet: wait, but never past capacity, so a flood cannot grow the
-                // map without bound even if it solves every puzzle.
+                // map without bound even if it solves every puzzle. Peers that have left do not
+                // count.
+                if waiting.len() >= relay.config.capacity {
+                    waiting.sweep(relay.config.parked_ttl, is_open);
+                }
                 if waiting.len() >= relay.config.capacity {
                     return Err(Error::AtCapacity);
                 }
@@ -608,22 +628,29 @@ async fn handle(
         }
     };
 
-    // Glue the two together and copy opaque bytes both ways, but bound the splice's lifetime so
+    // Tell both that somebody is there, then glue the two together and copy opaque bytes both ways, but bound the splice's lifetime so
     // an idle-but-open pair cannot be held forever (neither is in the map any more, so no other
     // bound covers this path). However it ends, both were admitted, so it is not a refusal.
-    let splice = copy_bidirectional(&mut stream, &mut peer);
+    let splice = async {
+        for (stream, side) in [(&mut stream, side), (&mut peer, peer_side)] {
+            if side != Side::Unstated {
+                stream.write_all(&[JOINED]).await?;
+            }
+        }
+        copy_bidirectional(&mut stream, &mut peer).await
+    };
     let _ = tokio::time::timeout(relay.config.splice_timeout, splice).await;
     Ok(())
 }
 
-/// Whether a waiting peer is still there. One that has closed its sending side counts as gone;
-/// one that has already sent something does not.
+/// Whether a waiting peer is still there. One that has closed its sending side counts as gone.
+///
+/// One that has sent something counts as there, even if it has left since, because what it sent
+/// hides the end. Peers that state their side send nothing while they wait.
 fn is_open(stream: &TcpStream) -> bool {
-    let mut byte = [0u8; 1];
-    let mut context = Context::from_waker(Waker::noop());
-    match stream.poll_peek(&mut context, &mut ReadBuf::new(&mut byte)) {
-        Poll::Pending => true,
-        Poll::Ready(result) => matches!(result, Ok(1..)),
+    match socket2::SockRef::from(stream).peek(&mut [MaybeUninit::uninit()]) {
+        Ok(received) => received > 0,
+        Err(e) => e.kind() == std::io::ErrorKind::WouldBlock,
     }
 }
 
@@ -644,7 +671,7 @@ pub async fn dial_admitted(rp: SocketAddr, cookie: &[u8]) -> Result<TcpStream> {
 
 /// Dial an **admission-gated** relay: read its challenge, solve the puzzle, and present the
 /// solution together with the cookie and the `side` to be met as. Returns the connected stream
-/// once the response is sent.
+/// once the response is sent. If a side was stated, wait for [`joined`] before using it.
 ///
 /// The proof-of-work solve is CPU-bound, so it runs on a blocking thread rather than
 /// stalling the async runtime.
@@ -683,7 +710,21 @@ pub async fn dial_admitted_as(rp: SocketAddr, cookie: &[u8], side: Side) -> Resu
     resp.extend_from_slice(&solution.proof);
     resp.extend_from_slice(cookie);
     write_frame(&mut stream, &resp).await?;
+    prepare_session(&stream);
     Ok(stream)
+}
+
+/// Wait for the relay to say that this connection has been joined to a peer of the other side.
+/// `false` means that the relay closed it instead: it was refused, or waited too long.
+///
+/// This is only the relay's word. Who the peer is has to be checked by other means.
+pub async fn joined(stream: &mut TcpStream) -> Result<bool> {
+    let mut said = [0u8; 1];
+    match stream.read(&mut said).await? {
+        0 => Ok(false),
+        _ if said == [JOINED] => Ok(true),
+        _ => Err(Error::MalformedAdmission),
+    }
 }
 
 /// Dial a **token-accepting** guarded relay and present a capability `token` in place of

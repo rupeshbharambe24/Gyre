@@ -29,6 +29,7 @@ rand_core.workspace = true
 getrandom.workspace = true
 zeroize.workspace = true
 subtle.workspace = true
+socket2.workspace = true
 tokio.workspace = true
 thiserror.workspace = true
 # LGPL-3.0-only — gated behind the optional `equix` feature above, never in a default build.

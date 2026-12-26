@@ -14,18 +14,18 @@ use std::time::Duration;
 
 use gyre_net::tls::{self, Acceptor, TlsStream};
 use gyre_net::{read_frame, write_frame};
+use gyre_shield::rendezvous;
 use subtle::ConstantTimeEq;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-/// How long a peer has, from its first byte, to finish the handshake and prove itself. The
-/// origin serves a limited number of clients at once, so a stalled peer must not hold a place.
+/// How long a peer has, from when the relay joins it to the origin, to finish the handshake and
+/// prove itself. The origin serves a limited number of clients at once, so a stranger who says
+/// nothing must not hold a place for long.
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// How long an origin waits on a parked connection for a client's first byte. It cannot tell
-/// "no client yet" from "joined to someone who says nothing", so this limits how long such a
-/// peer can keep others out. Relays drop parked connections sooner than this by default, so
-/// ending the wait costs nothing in normal use.
+/// How long an origin waits for the relay to say that a client is there. Relays end a wait
+/// sooner than this by default, so one that says nothing for so long has probably disappeared.
 pub const PARK_LIMIT: Duration = Duration::from_secs(120);
 
 /// How long one request and its reply may take, once the client has proved itself.
@@ -42,8 +42,10 @@ pub enum Error {
     Closed,
     /// The client did not finish within [`HANDSHAKE_TIMEOUT`] or [`EXCHANGE_TIMEOUT`].
     TimedOut,
-    /// Nothing arrived within [`PARK_LIMIT`].
+    /// The relay said nothing within [`PARK_LIMIT`].
     Silent,
+    /// The connection to the relay failed before a client came.
+    Relay(rendezvous::Error),
     /// The origin could not connect to the service behind it.
     Service(String),
 }
@@ -55,7 +57,8 @@ impl std::fmt::Display for Error {
             Error::BadProof => write!(f, "the client could not prove that it knows the cookie"),
             Error::Closed => write!(f, "the client left before proving itself"),
             Error::TimedOut => write!(f, "the client took too long"),
-            Error::Silent => write!(f, "nothing arrived for {} s", PARK_LIMIT.as_secs()),
+            Error::Silent => write!(f, "the relay said nothing for {} s", PARK_LIMIT.as_secs()),
+            Error::Relay(e) => write!(f, "the connection to the relay failed: {e}"),
             Error::Service(why) => write!(f, "could not connect to the service at {why}"),
         }
     }
@@ -96,29 +99,21 @@ where
     Ok(stream)
 }
 
-/// Wait up to [`PARK_LIMIT`] for a client on a connection parked at a relay. `false` means the
-/// relay closed the connection before one came.
-pub async fn client_arrived(stream: &TcpStream) -> Result<bool, Error> {
-    let mut first_byte = [0u8; 1];
-    let arrived = tokio::time::timeout(PARK_LIMIT, stream.peek(&mut first_byte))
-        .await
-        .map_err(|_| Error::Silent)?;
-    Ok(arrived? > 0)
+/// As the origin, wait up to [`PARK_LIMIT`] for the relay to say that a client is there.
+/// `false` means that the relay closed the connection instead.
+pub async fn wait_for_client(stream: &mut TcpStream) -> Result<bool, Error> {
+    match tokio::time::timeout(PARK_LIMIT, rendezvous::joined(stream)).await {
+        Ok(result) => result.map_err(Error::Relay),
+        Err(_) => Err(Error::Silent),
+    }
 }
 
-/// Meet a client as the origin, on a connection parked at a relay.
-///
-/// Waits as [`client_arrived`] does, and `Ok(None)` means none came. After that,
-/// [`HANDSHAKE_TIMEOUT`] applies.
-pub async fn accept(
-    stream: TcpStream,
-    acceptor: &Acceptor,
-    cookie: &[u8],
-) -> Result<Option<TlsStream<TcpStream>>, Error> {
-    if !client_arrived(&stream).await? {
-        return Ok(None);
-    }
-
+/// Meet a client as the origin, once the relay says that one is there. Takes at most
+/// [`HANDSHAKE_TIMEOUT`].
+pub async fn accept<S>(stream: S, acceptor: &Acceptor, cookie: &[u8]) -> Result<TlsStream<S>, Error>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     let meeting = async {
         let mut stream = acceptor.accept(stream).await?;
         let expected = client_proof(cookie, &tls::channel_binding(&stream)?);
@@ -126,7 +121,7 @@ pub async fn accept(
         if !bool::from(expected.as_slice().ct_eq(&proof)) {
             return Err(Error::BadProof);
         }
-        Ok(Some(stream))
+        Ok(stream)
     };
     tokio::time::timeout(HANDSHAKE_TIMEOUT, meeting)
         .await
@@ -135,15 +130,16 @@ pub async fn accept(
 
 /// Meet a client as the origin and answer its one request with `reply`. Returns the size of
 /// the request, or `None` if the connection ended before there was one.
-pub async fn answer(
-    stream: TcpStream,
+pub async fn answer<S>(
+    stream: S,
     acceptor: &Acceptor,
     cookie: &[u8],
     reply: impl FnOnce(&[u8]) -> Vec<u8>,
-) -> Result<Option<usize>, Error> {
-    let Some(mut stream) = accept(stream, acceptor, cookie).await? else {
-        return Ok(None);
-    };
+) -> Result<Option<usize>, Error>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let mut stream = accept(stream, acceptor, cookie).await?;
     let exchange = async {
         let Some(request) = read_frame(&mut stream).await? else {
             return Ok(None);

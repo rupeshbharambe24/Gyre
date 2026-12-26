@@ -872,7 +872,6 @@ dependencies = [
  "gyre-stego",
  "hmac",
  "sha2 0.11.0",
- "socket2",
  "subtle",
  "tokio",
 ]
@@ -929,6 +928,7 @@ dependencies = [
  "rcgen",
  "rustls",
  "sha2 0.11.0",
+ "socket2",
  "subtle",
  "thiserror",
  "tokio",
@@ -978,6 +978,7 @@ dependencies = [
  "proptest",
  "rand_core 0.6.4",
  "sha2 0.11.0",
+ "socket2",
  "subtle",
  "thiserror",
  "tokio",
