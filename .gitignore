@@ -20,3 +20,6 @@
 
 # local docx/report build workspace (node_modules, figures, scripts)
 .report/
+
+# Private keys made by gyre-origin when it is run from here (its default --key-dir)
+/gyre-origin-keys/

@@ -28,3 +28,7 @@ hmac.workspace = true
 subtle.workspace = true
 getrandom.workspace = true
 tokio.workspace = true
+
+[dev-dependencies]
+# A clock that tests can move, to check time limits without waiting for them.
+tokio = { workspace = true, features = ["test-util"] }

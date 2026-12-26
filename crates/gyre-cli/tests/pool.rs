@@ -1,12 +1,14 @@
 //! Multi-relay pool failover: a client reaches the origin through a survivor when another
 //! relay in the pool is dead. This exercises the real components (a guarded relay, admission,
-//! the mutual-auth handshake, per-relay rendezvous IDs) with the same failover logic the
+//! the encrypted handshake, per-relay rendezvous IDs) with the same failover logic the
 //! `gyre-reach` binary uses.
 
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use gyre_cli::{authenticate, rendezvous_id_for};
+use gyre_cli::{rendezvous_id_for, secure};
+use gyre_net::tls::{Acceptor, Identity};
+use gyre_net::{read_frame, write_frame};
 use gyre_shield::rendezvous::{dial_admitted, RelayConfig, RendezvousRelay};
 use tokio::net::TcpListener;
 
@@ -24,21 +26,24 @@ async fn a_client_fails_over_to_a_live_relay_when_one_is_dead() {
     let dead_addr = dead_listener.local_addr().unwrap();
     drop(dead_listener);
 
-    // The origin parks on the live relay (authenticated).
+    // The origin parks on the live relay.
+    let identity = Identity::generate().unwrap();
+    let pinned = identity.fingerprint();
+    let acceptor = Acceptor::new(&identity).unwrap();
     tokio::spawn(async move {
         let key = rendezvous_id_for(cookie, &live_addr);
         loop {
-            let Ok(mut stream) = dial_admitted(live_addr, &key).await else {
+            let Ok(stream) = dial_admitted(live_addr, &key).await else {
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 continue;
             };
-            let Ok(mut session) = authenticate(&mut stream, cookie, false).await else {
+            let Ok(Some(mut stream)) = secure::accept(stream, &acceptor, cookie).await else {
                 continue;
             };
-            if let Ok(Some(request)) = session.recv(&mut stream).await {
+            if let Ok(Some(request)) = read_frame(&mut stream).await {
                 let mut reply = b"pong: ".to_vec();
                 reply.extend_from_slice(&request);
-                let _ = session.send(&mut stream, &reply).await;
+                let _ = write_frame(&mut stream, &reply).await;
             }
         }
     });
@@ -50,10 +55,10 @@ async fn a_client_fails_over_to_a_live_relay_when_one_is_dead() {
     for &rzv in &pool {
         let key = rendezvous_id_for(cookie, &rzv);
         let attempt = async {
-            let mut stream = dial_admitted(rzv, &key).await.ok()?;
-            let mut session = authenticate(&mut stream, cookie, true).await.ok()?;
-            session.send(&mut stream, b"hi").await.ok()?;
-            session.recv(&mut stream).await.ok().flatten()
+            let stream = dial_admitted(rzv, &key).await.ok()?;
+            let mut stream = secure::connect(stream, cookie, pinned).await.ok()?;
+            write_frame(&mut stream, b"hi").await.ok()?;
+            read_frame(&mut stream).await.ok().flatten()
         };
         if let Ok(Some(reply)) = tokio::time::timeout(Duration::from_secs(3), attempt).await {
             reached = Some(reply);

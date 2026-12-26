@@ -1,164 +1,165 @@
 //! **`gyre-reach`** — reach a `gyre-origin` through the guarded relay(s), or flood the gate.
 //!
-//! Reach (default): solve the admission puzzle, present the cookie, exchange a message. Give
-//! several `--rendezvous` for a **pool** — the client fails over across them, so a flooded or
-//! dead relay is skipped for a survivor.
+//! Reach (default): solve the admission puzzle, meet the origin, exchange a message. The
+//! address comes from the origin, which prints it when it starts. The part after `/` is the
+//! fingerprint of the origin's key: messages are encrypted so that only the holder of that
+//! key can read them, not the relay. Give several `--rendezvous` for a **pool** — the client
+//! fails over across them, so a flooded or dead relay is skipped for a survivor.
 //! ```text
-//! gyre-reach --rendezvous 127.0.0.1:9500 --cookie my-service --message "hello"
-//! gyre-reach --rendezvous a:9500 --rendezvous b:9500 --cookie svc --auth   # pool + failover
+//! gyre-reach --rendezvous 203.0.113.7:9500/<fingerprint> --cookie my-service --message "hello"
 //! ```
 //!
 //! Flood: open N connections that DO NOT solve the puzzle, and report how many the gate refused.
 //! ```text
-//! gyre-reach --rendezvous 127.0.0.1:9500 --flood 50
+//! gyre-reach --rendezvous 203.0.113.7:9500 --flood 50
 //! ```
 
 use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use gyre_cli::address::RelayAddress;
+use gyre_cli::mode::{mode_from_args, Mode};
 use gyre_cli::{
-    authenticate, flag, flag_or, flags, obfuscator, rendezvous_id_for, visiting_order, Session,
+    flag, flag_or, flags, obfuscator, rendezvous_id_for, secure, visiting_order, Session,
 };
 use gyre_net::{read_frame, read_frame_obfuscated, write_frame, write_frame_obfuscated};
 use gyre_shield::rendezvous::dial_admitted;
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 
 struct ReachConfig {
     cookie: Vec<u8>,
     message: Vec<u8>,
-    obfs_name: String,
-    authenticated: bool,
-    forward_secret: bool,
-    context: String,
+    mode: Mode,
+    attempt_timeout: Duration,
 }
 
 #[tokio::main]
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
-
-    let rzv_strs = flags(&args, "--rendezvous");
-    if rzv_strs.is_empty() {
-        eprintln!("gyre-reach: --rendezvous host:port is required (repeat it for a pool)");
-        return ExitCode::FAILURE;
-    }
-    let mut relays = Vec::new();
-    for s in &rzv_strs {
-        match s.parse::<SocketAddr>() {
-            Ok(a) => relays.push(a),
-            Err(_) => {
-                eprintln!("gyre-reach: bad --rendezvous address {s:?}");
-                return ExitCode::FAILURE;
-            }
-        }
-    }
-
-    let flood = match flag_or::<usize>(&args, "--flood", 0) {
-        Ok(n) => n,
+    match run(&args).await {
+        Ok(code) => code,
         Err(e) => {
             eprintln!("gyre-reach: {e}");
-            return ExitCode::FAILURE;
+            ExitCode::FAILURE
         }
-    };
+    }
+}
+
+async fn run(args: &[String]) -> Result<ExitCode, String> {
+    let given = flags(args, "--rendezvous");
+    if given.is_empty() {
+        return Err(
+            "--rendezvous host:port/<fingerprint> is required (repeat it for a pool)".to_string(),
+        );
+    }
+    let relays = given
+        .iter()
+        .map(|s| {
+            s.parse::<RelayAddress>()
+                .map_err(|e| format!("bad --rendezvous {s:?}: {e}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let flood = flag_or::<usize>(args, "--flood", 0)?;
     if flood > 0 {
-        return flood_the_gate(relays[0], flood).await;
+        return Ok(flood_the_gate(relays[0].addr, flood).await);
     }
 
-    let cookie = flag(&args, "--cookie").unwrap_or_else(|| "gyre-service".to_string());
-    let message = flag(&args, "--message").unwrap_or_else(|| "ping".to_string());
-    let obfs_name = flag(&args, "--obfs").unwrap_or_else(|| "identity".to_string());
-    if let Err(e) = obfuscator(&obfs_name, cookie.as_bytes()) {
-        eprintln!("gyre-reach: {e}");
-        return ExitCode::FAILURE;
-    }
-    let attempt_timeout = match flag_or::<u64>(&args, "--attempt-timeout-secs", 8) {
-        Ok(s) => Duration::from_secs(s),
-        Err(e) => {
-            eprintln!("gyre-reach: {e}");
-            return ExitCode::FAILURE;
+    let cookie = flag(args, "--cookie").unwrap_or_else(|| "gyre-service".to_string());
+    let mode = mode_from_args(args, cookie.as_bytes())?;
+    if mode == Mode::Tls {
+        // Checked for every relay before dialing any, so that a pool never quietly shrinks.
+        if let Some(relay) = relays.iter().find(|r| r.fingerprint.is_none()) {
+            return Err(format!(
+                "--rendezvous {relay} has no fingerprint, so the relay could pose as the \
+                 origin. Use the full address that gyre-origin prints: {relay}/<fingerprint>"
+            ));
         }
-    };
+    } else {
+        eprintln!(
+            "gyre-reach: WARNING: TLS is off (--insecure-no-tls). For demonstrations only: \
+             the relay may be able to read and change messages"
+        );
+    }
+    if args.iter().any(|a| a == "--auth") {
+        eprintln!("gyre-reach: note: --auth is no longer needed, it is always on");
+    }
 
     let cfg = ReachConfig {
         cookie: cookie.into_bytes(),
-        message: message.into_bytes(),
-        obfs_name,
-        authenticated: args.iter().any(|a| a == "--auth"),
-        forward_secret: args.iter().any(|a| a == "--forward-secret"),
-        context: flag(&args, "--context").unwrap_or_else(|| "default".to_string()),
+        message: flag(args, "--message")
+            .unwrap_or_else(|| "ping".to_string())
+            .into_bytes(),
+        mode,
+        attempt_timeout: Duration::from_secs(flag_or::<u64>(args, "--attempt-timeout-secs", 8)?),
     };
 
     // Try relays in a randomized order, taking the first that answers. Flooding or killing one
     // relay just costs a per-attempt timeout before a survivor is used.
     for idx in visiting_order(relays.len()) {
-        let rzv = relays[idx];
-        match tokio::time::timeout(attempt_timeout, try_reach_once(rzv, &cfg)).await {
+        let relay = &relays[idx];
+        let addr = relay.addr;
+        match tokio::time::timeout(cfg.attempt_timeout, try_reach_once(relay, &cfg)).await {
             Ok(Ok(reply)) => {
                 println!(
-                    "gyre-reach: ADMITTED via {rzv} -> reply {:?}",
+                    "gyre-reach: ADMITTED via {addr} -> reply {:?}",
                     String::from_utf8_lossy(&reply)
                 );
-                return ExitCode::SUCCESS;
+                return Ok(ExitCode::SUCCESS);
             }
-            Ok(Err(e)) => eprintln!("gyre-reach: relay {rzv} failed: {e}; trying next"),
-            Err(_) => eprintln!("gyre-reach: relay {rzv} timed out; trying next"),
+            Ok(Err(e)) => eprintln!("gyre-reach: relay {addr} failed: {e}; trying next"),
+            Err(_) => eprintln!("gyre-reach: relay {addr} timed out; trying next"),
         }
     }
-    eprintln!("gyre-reach: all {} relay(s) failed", relays.len());
-    ExitCode::FAILURE
+    Err(format!("all {} relay(s) failed", relays.len()))
 }
 
 /// One attempt against one relay: dial, run the selected mode, return the origin's reply.
-async fn try_reach_once(rzv: SocketAddr, cfg: &ReachConfig) -> Result<Vec<u8>, String> {
-    let match_key = if cfg.authenticated {
-        rendezvous_id_for(&cfg.cookie, &rzv)
-    } else {
-        cfg.cookie.clone()
-    };
-    let mut stream = dial_admitted(rzv, &match_key)
+async fn try_reach_once(relay: &RelayAddress, cfg: &ReachConfig) -> Result<Vec<u8>, String> {
+    // The relay matches on this ID. It never gets the cookie the ID is made from.
+    let id = rendezvous_id_for(&cfg.cookie, &relay.addr);
+    let mut stream = dial_admitted(relay.addr, &id)
         .await
         .map_err(|e| format!("admission failed: {e}"))?;
 
-    if cfg.authenticated {
-        let mut session = authenticate(&mut stream, &cfg.cookie, true)
-            .await
-            .map_err(|e| format!("authentication failed: {e}"))?;
-        session
-            .send(&mut stream, &cfg.message)
-            .await
-            .map_err(|e| format!("send failed: {e}"))?;
-        return recv_reply_session(&mut session, &mut stream).await;
-    }
-
-    if cfg.forward_secret {
-        let mut session = Session::new(&cfg.cookie, &cfg.context, true);
-        session
-            .send(&mut stream, &cfg.message)
-            .await
-            .map_err(|e| format!("send failed: {e}"))?;
-        return recv_reply_session(&mut session, &mut stream).await;
-    }
-
-    let obfs = obfuscator(&cfg.obfs_name, &cfg.cookie).expect("transport validated in main");
-    write_frame_obfuscated(&mut stream, obfs.as_ref(), &cfg.message)
-        .await
-        .map_err(|e| format!("send failed: {e}"))?;
-    match read_frame_obfuscated(&mut stream, obfs.as_ref()).await {
-        Ok(Some(reply)) => Ok(reply),
-        Ok(None) => Err("origin closed without replying".to_string()),
-        Err(e) => Err(format!("read failed: {e}")),
-    }
-}
-
-async fn recv_reply_session(
-    session: &mut Session,
-    stream: &mut TcpStream,
-) -> Result<Vec<u8>, String> {
-    match session.recv(stream).await {
-        Ok(Some(reply)) => Ok(reply),
-        Ok(None) => Err("origin closed without replying".to_string()),
-        Err(e) => Err(format!("read failed: {e}")),
-    }
+    let reply = match &cfg.mode {
+        Mode::Tls => {
+            let pinned = relay.fingerprint.ok_or("no fingerprint for this relay")?;
+            let mut stream = secure::connect(stream, &cfg.cookie, pinned)
+                .await
+                .map_err(|e| format!("could not verify the origin: {e}"))?;
+            write_frame(&mut stream, &cfg.message)
+                .await
+                .map_err(|e| format!("send failed: {e}"))?;
+            let reply = read_frame(&mut stream).await;
+            let _ = stream.shutdown().await;
+            reply
+        }
+        Mode::Insecure {
+            forward_secret: true,
+            context,
+            ..
+        } => {
+            let mut session = Session::new(&cfg.cookie, context, true);
+            session
+                .send(&mut stream, &cfg.message)
+                .await
+                .map_err(|e| format!("send failed: {e}"))?;
+            session.recv(&mut stream).await
+        }
+        Mode::Insecure { obfs, .. } => {
+            let obfs = obfuscator(obfs, &cfg.cookie)?;
+            write_frame_obfuscated(&mut stream, obfs.as_ref(), &cfg.message)
+                .await
+                .map_err(|e| format!("send failed: {e}"))?;
+            read_frame_obfuscated(&mut stream, obfs.as_ref()).await
+        }
+    };
+    reply
+        .map_err(|e| format!("read failed: {e}"))?
+        .ok_or_else(|| "origin closed without replying".to_string())
 }
 
 /// Open `n` connections that skip the proof-of-work, and count how many the gate refuses.
