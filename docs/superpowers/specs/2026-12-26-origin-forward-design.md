@@ -1,6 +1,6 @@
 # Carrying a real service through the rendezvous relay
 
-Status: **in progress, 2026-12-26**. Builds on the encrypted tunnel (issue #23).
+Status: **built 2026-12-26**. Builds on the encrypted tunnel (issue #23).
 
 ## Why
 
