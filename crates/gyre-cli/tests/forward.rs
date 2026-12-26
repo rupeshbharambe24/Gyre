@@ -371,7 +371,11 @@ fn silent_strangers_do_not_keep_clients_out() {
             })
         })
         .collect();
-    assert_echoes(&mut Listening::start(&origin).connect(), b"let me in");
+    // They are dropped after 10 seconds. A client must not have to wait for that.
+    let client = Listening::start(&origin);
+    let started = Instant::now();
+    assert_echoes(&mut client.connect(), b"let me in");
+    assert!(started.elapsed() < Duration::from_secs(8));
 }
 
 #[test]
