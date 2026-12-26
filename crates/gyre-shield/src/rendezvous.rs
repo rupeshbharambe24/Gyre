@@ -44,6 +44,7 @@
 //!   evicts any stream that has waited longer than `parked_ttl` without a peer, so a patient
 //!   attacker cannot hold the map full with admitted-but-idle parks.
 
+use std::future::Future;
 use std::mem::MaybeUninit;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -359,20 +360,7 @@ impl RendezvousRelay {
         }
 
         loop {
-            let stream = match listener.accept().await {
-                Ok((stream, _peer)) => stream,
-                Err(e) => {
-                    // Never a reason to stop, because that would cut every session. If a peer
-                    // hung up before it was accepted, there is nothing to wait for. Anything
-                    // else is usually too many open files, which needs some to close.
-                    use std::io::ErrorKind::{ConnectionAborted, ConnectionReset};
-                    if !matches!(e.kind(), ConnectionAborted | ConnectionReset) {
-                        eprintln!("[rendezvous] could not accept a connection: {e}");
-                        tokio::time::sleep(Duration::from_millis(100)).await;
-                    }
-                    continue;
-                }
-            };
+            let stream = next_connection(|| listener.accept()).await;
 
             // Bound concurrent handshakes: take a permit before spawning, and drop the
             // connection immediately if the gate is already saturated. The permit is held
@@ -440,6 +428,28 @@ impl Default for RelayConfig {
             effort_window: Duration::from_secs(1),
             effort_target_per_window: 200,
             splice_timeout: Duration::from_secs(300),
+        }
+    }
+}
+
+/// Accept the next connection. An error is never a reason to stop, because that would cut every
+/// session the relay is carrying.
+async fn next_connection<F>(accept: impl Fn() -> F) -> TcpStream
+where
+    F: Future<Output = std::io::Result<(TcpStream, SocketAddr)>>,
+{
+    use std::io::ErrorKind::{ConnectionAborted, ConnectionReset};
+    loop {
+        match accept().await {
+            Ok((stream, _peer)) => return stream,
+            // A peer that hung up before it was accepted. Anyone can cause this, so it must not
+            // slow the relay down either.
+            Err(e) if matches!(e.kind(), ConnectionAborted | ConnectionReset) => {}
+            // Usually too many open files, which needs some to close.
+            Err(e) => {
+                eprintln!("[rendezvous] could not accept a connection: {e}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
         }
     }
 }
@@ -775,6 +785,32 @@ mod tests {
 
         assert_eq!(response, b"origin answers: hello origin");
         origin.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn errors_while_accepting_do_not_stop_the_relay() {
+        use std::io::{Error, ErrorKind};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = TcpStream::connect(addr).await.unwrap();
+
+        let errors = Mutex::new(vec![
+            Error::other("too many open files"),
+            Error::from(ErrorKind::ConnectionReset),
+            Error::from(ErrorKind::ConnectionAborted),
+        ]);
+        let accept = || async {
+            let next = errors.lock().unwrap().pop();
+            match next {
+                Some(error) => Err(error),
+                None => listener.accept().await,
+            }
+        };
+        let accepted = tokio::time::timeout(Duration::from_secs(5), next_connection(accept))
+            .await
+            .expect("it must get past the errors");
+        assert_eq!(accepted.peer_addr().unwrap(), client.local_addr().unwrap());
+        assert!(errors.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

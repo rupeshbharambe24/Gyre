@@ -108,7 +108,7 @@ guarded path.
 | Splice lifetime timeout | ✅ done | `RelayConfig.splice_timeout` caps a spliced pair's total lifetime (`--splice-timeout-secs`); a stuck splice can't hold the slot forever. It also cuts honest long connections, so raise it for those |
 | Clients joined only to origins | **BUILT** | Each peer states its `Side`; same sides wait in line instead of being joined to each other; test `clients_wait_in_line_and_never_meet_each_other` |
 | Peers that gave up waiting | **BUILT** | Skipped, and not counted when the relay is full. They stay silent until the relay says they are joined, so that it can tell; tests `a_peer_that_hung_up_while_waiting_is_skipped`, `peers_that_hung_up_do_not_fill_the_relay` |
-| Accept errors (too many open files, a peer that resets at once) | **BUILT** | The relay carries on. It used to stop, which cut every session; test `connections_reset_at_once_do_not_stop_the_relay` |
+| Accept errors (too many open files, a peer that resets at once) | **BUILT** | The relay carries on. It used to stop, which cut every session; test `errors_while_accepting_do_not_stop_the_relay` |
 | Kernel SYN cookies (half-open flood) | **NEVER** (host) | below `accept()`; OS config |
 | Volumetric SYN / link saturation | **NEVER** (D22) | scrubber territory |
 

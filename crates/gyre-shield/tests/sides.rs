@@ -136,30 +136,6 @@ async fn peers_that_hung_up_do_not_fill_the_relay() {
     assert_joined(&mut client, &mut origin, b"there is room").await;
 }
 
-/// Some systems report a connection that was reset before it was accepted as an error of the
-/// listener. Anyone can cause that, so it must not stop the relay.
-#[tokio::test]
-async fn connections_reset_at_once_do_not_stop_the_relay() {
-    let (relay, addr) = relay(RelayConfig::default()).await;
-    let resets: Vec<_> = (0..200)
-        .map(|_| {
-            std::thread::spawn(move || {
-                if let Ok(stream) = std::net::TcpStream::connect(addr) {
-                    socket2::SockRef::from(&stream)
-                        .set_linger(Some(Duration::ZERO))
-                        .unwrap();
-                }
-            })
-        })
-        .collect();
-    for reset in resets {
-        reset.join().unwrap();
-    }
-    let mut origin = park(&relay, addr, Side::Origin).await;
-    let mut client = dial_admitted_as(addr, ID, Side::Client).await.unwrap();
-    assert_joined(&mut client, &mut origin, b"still here").await;
-}
-
 /// Tunnels can be idle for a long time. The system must notice when the other machine is gone.
 #[tokio::test]
 async fn a_dialled_connection_is_prompt_and_checks_that_the_peer_exists() {
