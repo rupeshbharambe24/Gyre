@@ -4,7 +4,8 @@
 #
 #   1. gyre-rendezvous  — the guarded relay daemon (admission gate + bounds)
 #   2. gyre-origin      — a service that dials OUT and parks (no inbound address)
-#   3. gyre-reach       — a client that solves the puzzle and reaches the origin,
+#   3. gyre-reach       — a client that solves the puzzle and reaches the origin over TLS
+#                         that the relay cannot read,
 #                         then a flood that skips the puzzle and is refused
 #
 # Unlike the in-process demo (`cargo run -p gyre-shield`), every party here is a separate
@@ -39,15 +40,17 @@ sed 's/^/   [relay] /' "$LOGS/rzv.log"
 
 echo
 echo "2. starting the origin (dials OUT, parks, publishes no inbound address)"
-"$BIN/gyre-origin" --rendezvous "127.0.0.1:$PORT" --cookie "$COOKIE" --reply "origin" --obfs tls \
-  > "$LOGS/origin.log" 2>&1 &
+"$BIN/gyre-origin" --rendezvous "127.0.0.1:$PORT" --cookie "$COOKIE" --reply "origin" \
+  --key-dir "$LOGS/keys" > "$LOGS/origin.log" 2>&1 &
 ORIGIN_PID=$!
 sleep 1
 sed 's/^/   [origin] /' "$LOGS/origin.log"
+# The address clients need: the relay, then the fingerprint of the origin's key.
+ADDRESS="$(sed -n 's/.*clients use: --rendezvous //p' "$LOGS/origin.log")"
 
 echo
 echo "3a. a legitimate client solves the puzzle and reaches the origin:"
-"$BIN/gyre-reach" --rendezvous "127.0.0.1:$PORT" --cookie "$COOKIE" --message "hello over real sockets" --obfs tls \
+"$BIN/gyre-reach" --rendezvous "$ADDRESS" --cookie "$COOKIE" --message "hello over real sockets" \
   | sed 's/^/   /'
 
 echo

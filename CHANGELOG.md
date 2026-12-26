@@ -306,6 +306,27 @@ a matrix, not a stack — D10). Shipped in landing order 1, 2, 4, 6, 5; Addition
 
 ### Changed
 
+- **Client and origin now encrypt through the rendezvous relay, on by default (#23).**
+  `gyre-reach` and `gyre-origin` run TLS 1.3 that ends only at those two programs. Before,
+  the relay could read everything unless both used `--auth`.
+  - The client pins the fingerprint of the origin's key, and proves it knows the cookie with
+    `HMAC(cookie, TLS exporter value)`, which is useless on any other connection. The cookie
+    is no longer sent to the relay in any mode.
+  - The origin has one key per relay and service, saved in the new `--key-dir`.
+  - Tests run the real programs through a recorder in the relay's position. It never sees the
+    request, reply or cookie, and does see the messages when TLS is turned off.
+  - **Breaking.** Clients need the full address the origin prints,
+    `host:port/<fingerprint>`, and both programs must be updated together. `--obfs`,
+    `--forward-secret` and `--context` now need `--insecure-no-tls`. `--auth` is accepted but
+    does nothing.
+  - The hand-built `--auth` handshake and cipher are gone (**D11**). A leaked cookie could
+    decrypt recordings made with them.
+  - The relay still learns both IP addresses, timing and sizes. Three places in the docs said
+    it never learns where the origin is. That was wrong, because the origin dials it.
+- **TLS now uses `aws-lc-rs` instead of `ring`**, for post-quantum key exchange
+  (`X25519MLKEM768`), in both the new tunnel and QUIC. The first build takes longer because it
+  compiles a larger C library.
+
 - **Dependencies updated for published security advisories, and the MSRV corrected to 1.88.**
   A scan of `Cargo.lock` against the RustSec/OSV database found 23 advisories across 12
   crates. Updating `rustls`, `rustls-webpki`, `quinn-proto`, `quinn-udp`, `tokio`, `rustix`,

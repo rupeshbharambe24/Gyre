@@ -84,7 +84,8 @@ about 60 lines: `blind()`, `unblind()`, `Issuer::verify`, `Issuer::redeem` in `t
 | Capability-token integration | `crates/gyre-shield/src/token.rs` | Key provenance, single-use set, epoch rotation, wire encodings, RNG adapter |
 | Consensus parameter encoding | `crates/gyre-directory/src/params.rs` | Canonical encoding that signatures cover |
 | Threshold verification | `crates/gyre-directory/src/lib.rs` | Quorum + epoch-binding checks |
-| QUIC certificate pinning | `crates/gyre-net/src/quic.rs` | The `ServerCertVerifier` implementation |
+| Certificate pinning (QUIC and the client-to-origin tunnel) | `crates/gyre-net/src/tls.rs` | The `ServerCertVerifier` implementation, and the TLS settings |
+| Client proof through the relay | `crates/gyre-cli/src/secure.rs` | `HMAC(cookie, label ‖ TLS exporter value)`, and when it is checked |
 
 **Not in scope — upstream crates used as-is (D11).** Not because they are audited — see the
 correction above, and the audit-provenance note in [`../SECURITY.md`](../SECURITY.md) — but

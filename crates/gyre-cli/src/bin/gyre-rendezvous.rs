@@ -3,7 +3,8 @@
 //! This is the productionised inbound shield: a long-running process that runs
 //! [`RendezvousRelay::guarded`] on a real socket, so the DoS admission gate runs in the
 //! field rather than only inside the `gyre-shield` demo. Origins dial *out* to it and park
-//! behind a cookie; clients dial in with the same cookie; every connection must first solve a
+//! under an ID made from a cookie; clients dial in with the same ID; the two then talk through
+//! TLS that this relay cannot read. Every connection must first solve a
 //! server-issued, expiring, single-use, load-scaled proof-of-work before it can park or
 //! splice, and the relay bounds parked count, in-flight handshake count, handshake duration,
 //! and cookie length.
@@ -17,8 +18,7 @@
 //!
 //! **Honest ceilings (see `docs/DOS.md`):** this is L7 admission pricing plus origin-hiding.
 //! It does nothing against a volumetric L3/L4 flood (put a scrubber in front — decision D22),
-//! the cookie is an unauthenticated bearer secret, and the puzzle is SHA-256 (a memory-hard
-//! migration is on the roadmap). What it *does* do is refuse an application-layer connection
+//! and the default puzzle is SHA-256 (`--pow equix` is memory-hard, in builds that enable it). What it *does* do is refuse an application-layer connection
 //! flood while admitting clients that pay the work — deployable today.
 
 use std::process::ExitCode;

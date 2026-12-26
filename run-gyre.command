@@ -43,12 +43,21 @@ RZV=$!
 sleep 1
 
 # 4) Park a hidden origin behind it so there's a live service to reach --------
-"$BIN/gyre-origin" --rendezvous "$RELAY" --cookie "$COOKIE" --reply "hello from your hidden origin" &
+ORIGIN_LOG="$(mktemp)"
+"$BIN/gyre-origin" --rendezvous "$RELAY" --cookie "$COOKIE" --reply "hello from your hidden origin" \
+  > "$ORIGIN_LOG" &
 ORIGIN=$!
-sleep 1
 
-cleanup() { kill "$RZV" "$ORIGIN" 2>/dev/null || true; }
+cleanup() { kill "$RZV" "$ORIGIN" 2>/dev/null || true; rm -f "$ORIGIN_LOG"; }
 trap cleanup EXIT INT TERM
+sleep 1
+# The address clients need: the relay, then the fingerprint of the origin's key.
+ADDRESS="$(sed -n 's/.*clients use: --rendezvous //p' "$ORIGIN_LOG")"
+if [ -z "$ADDRESS" ]; then
+  echo "  The hidden origin did not start — see the errors above."
+  read -r -p "  Press Enter to close… " _ || true
+  exit 1
+fi
 
 # 5) Open the dashboard -------------------------------------------------------
 URL="http://$DASH/"
@@ -64,8 +73,8 @@ cat <<EOF
       A hidden origin is parked behind cookie "$COOKIE" (it published no inbound address)
 
   Open another terminal and try it:
-      # reach the hidden origin (solves the puzzle, gets through):
-      $BIN/gyre-reach --rendezvous $RELAY --cookie "$COOKIE" --message "hello"
+      # reach the hidden origin (solves the puzzle, then talks over TLS the relay cannot read):
+      $BIN/gyre-reach --rendezvous $ADDRESS --cookie "$COOKIE" --message "hello"
 
       # simulate a flood (skips the puzzle — all refused). Watch the dashboard:
       $BIN/gyre-reach --rendezvous $RELAY --flood 200

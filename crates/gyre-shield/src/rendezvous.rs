@@ -5,9 +5,10 @@
 //! the same relay with the same cookie, and the relay **splices** the two connections,
 //! copying opaque bytes between them until they close.
 //!
-//! The relay is a meeting point, not a middlebox: it never learns either endpoint's
-//! location (the origin only ever made an *outbound* connection). This is the property a
-//! reverse-proxy CDN structurally cannot offer.
+//! The relay is a meeting point, not a middlebox. The origin only ever makes an *outbound*
+//! connection, so clients and the public never learn where it is. The relay does see the
+//! address each side dials from. This module does not encrypt: it copies what it is given, so
+//! the two ends must encrypt for themselves, as `gyre-cli`'s programs do.
 //!
 //! ## The admission gate — what makes the relay a real L7 defence
 //!
@@ -28,12 +29,12 @@
 //! - This prices **application-layer** admission. It does **nothing** against a volumetric
 //!   L3/L4 flood that saturates the link before this code runs — that is capacity (anycast
 //!   scrubbing), which Gyre neither has nor claims (**D22**).
-//! - The relay matches parties by an opaque cookie and stays oblivious to who they are. The
-//!   **bearer-cookie hijack race is closed at the client/origin layer** (`gyre-cli`'s
-//!   `rendezvous_id` + mutual `authenticate`): the relay sees only a one-way HMAC of the real
-//!   cookie, and the parties prove knowledge of the cookie end-to-end, so learning the
-//!   relay-visible value does not let an attacker take the session. Leaking the cookie itself
-//!   is unavoidable — it is the shared secret.
+//! - The relay matches parties by whatever bytes they present, and takes no view on who they
+//!   are. The **hijack race is closed at the client/origin layer** (`gyre-cli`'s
+//!   `rendezvous_id_for` and `secure`): the relay sees only a one-way HMAC of the real cookie,
+//!   and the parties prove themselves to each other inside TLS 1.3, so learning the
+//!   relay-visible value does not let an attacker take the session. A leaked cookie does let
+//!   a thief in as a client, but not as the origin.
 //! - Parked streams are bounded both by count (`capacity`) and by age: a background reaper
 //!   evicts any stream that has waited longer than `parked_ttl` without a peer, so a patient
 //!   attacker cannot hold the map full with admitted-but-idle parks.

@@ -52,13 +52,15 @@ sed "s/^/   $D/; s/$/$Z/" "$LOGS/rzv.log"
 step "2/4  The origin dials OUT and parks — it binds NO inbound address"
 printf '   %snothing to find, nothing to flood directly%s\n' "$D" "$Z"
 "$BIN/gyre-origin" --rendezvous "127.0.0.1:$PORT" --cookie "$COOKIE" --reply "hidden origin" \
-  > "$LOGS/origin.log" 2>&1 &
+  --key-dir "$LOGS/keys" > "$LOGS/origin.log" 2>&1 &
 ORIGIN_PID=$!
 sleep 1
+# The address clients need: the relay, then the fingerprint of the origin's key.
+ADDRESS="$(sed -n 's/.*clients use: --rendezvous //p' "$LOGS/origin.log")"
 
 step "3/4  A legitimate client solves the puzzle and reaches the hidden origin"
 printf '   %s' "$G"
-"$BIN/gyre-reach" --rendezvous "127.0.0.1:$PORT" --cookie "$COOKIE" --message "ping" | sed "s/^/   /"
+"$BIN/gyre-reach" --rendezvous "$ADDRESS" --cookie "$COOKIE" --message "ping" | sed "s/^/   /"
 printf '%s' "$Z"
 
 step "4/4  A flood of $FLOOD connections that SKIP the puzzle"

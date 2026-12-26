@@ -169,24 +169,22 @@ ends of a flow.
 Hides and gates a service's origin behind the fabric. The origin publishes **no
 inbound address**.
 
-- **Rendezvous origin-hiding** — the origin dials *out* to a rendezvous relay and
-  waits behind a shared cookie; the relay splices it to a client presenting the
-  same cookie, copying opaque bytes between them. The relay never learns the
-  origin's location, because the origin never accepts an inbound connection. That
-  part is real over real sockets.
-  > **What is not true yet.** This previously read "the relay learns neither endpoint
-  > nor the end-to-end-encrypted content." **The splice carries plaintext today** —
-  > `copy_bidirectional` copies whatever arrives, so the relay operator sees
-  > everything. An end-to-end tunnel terminating only at the origin is the endpoints'
-  > responsibility and is **not implemented**. The relay-blindness argument also only
-  > pays off on a *multi-tenant* relay pool: an operator running their own rendezvous
-  > relay already knows both ends. The bearer-cookie **hijack race is now closed**: the
-  > relay matches on a one-way `rendezvous_id = HMAC(cookie, …)`, and the client and origin
-  > run a mutual challenge-response proving knowledge of the cookie end-to-end (`--auth`), so
-  > a party that learned only the relay-visible ID cannot take the session. Leaking the cookie
-  > *itself* is still unavoidable — it is the shared secret. The DoS bounds — parked capacity,
-  > a TTL reaper, cookie-length and in-flight caps, a handshake timeout, a rate-aware effort
-  > controller — are also built; see [`docs/DOS.md`](docs/DOS.md).
+- **Rendezvous origin-hiding** — the origin dials *out* to a rendezvous relay and waits
+  there; the relay joins it to a client that knows the same shared cookie, copying bytes
+  between them. The origin never accepts an inbound connection, so it has no public address
+  to find or flood.
+- **End-to-end encryption through the relay** — `gyre-reach` and `gyre-origin` run **TLS 1.3**
+  (`rustls`) that ends only at those two programs, so the relay cannot read or alter messages.
+  The client pins the fingerprint of the origin's key, and proves it knows the cookie with a
+  value tied to that one connection. A test records everything a relay sees and checks that
+  the request, reply and cookie are not in it.
+  > **What the relay still learns.** The IP addresses of the origin *and* the client, when
+  > they connect, how much they send, an ID for the service, and that they use TLS. It can
+  > also drop or delay them. An operator running their own relay already knows both ends, so
+  > hiding content from the relay matters most on a relay someone else runs. Today the origin
+  > answers with a test reply; carrying a real service's traffic is not built. The DoS
+  > bounds — parked capacity, a TTL reaper, cookie-length and in-flight caps, a handshake
+  > timeout, a rate-aware effort controller — are in [`docs/DOS.md`](docs/DOS.md).
 - **Moving-target-defense (MTD) address hopping** — the public ingress is
   `HMAC(key, time_window)`, so an authorized client and the origin agree on it
   while a scanner cannot pre-target it. Honest ceiling (**D22**): MTD serves a

@@ -130,18 +130,32 @@ On the machine that runs your actual service (the **origin** — it never expose
   --rendezvous <relay-host>:9500 \
   --cookie "a-long-random-shared-secret" \
   --reply "hello from the hidden origin" \
-  --auth                      # mutual challenge-response (closes the bearer-cookie hijack race)
+  --key-dir /var/lib/gyre-origin
 # Park across several relays for flood-dilution: repeat --rendezvous host:port.
+# It prints one address per relay to give to clients:
+#   clients use: --rendezvous <relay-host>:9500/<fingerprint>
 ```
 
-A client reaches it with the **same cookie**:
+`<relay-host>` is an IP address. The client and the origin must write it the same way.
+
+On first run the origin makes a private key for each relay in `--key-dir` (default:
+`gyre-origin-keys` in the current directory) and reuses it after a restart. **Back this
+directory up and keep it private.** If a key is lost, the origin gets a new fingerprint and
+every client needs the new address. The files are readable only by their owner on Linux and
+macOS; on Windows they get the permissions of the folder, so choose a private one.
+
+Give clients that address and the **same cookie**, by a channel the relay does not control:
 ```bash
 ./target/release/gyre-reach \
-  --rendezvous <relay-host>:9500 \
+  --rendezvous <relay-host>:9500/<fingerprint> \
   --cookie "a-long-random-shared-secret" \
-  --message "ping" \
-  --auth
+  --message "ping"
 ```
+
+Messages are encrypted from the client to the origin with TLS 1.3, so the relay cannot read
+them. The client refuses to start without a fingerprint, because without one the relay could
+pose as the origin. Update the client and the origin together: older versions cannot talk to
+newer ones.
 
 Verify the gate refuses a flood (no proof-of-work):
 ```bash
@@ -151,10 +165,13 @@ Verify the gate refuses a flood (no proof-of-work):
 
 ## 7 · Operational posture — the honest knobs
 
-- **The cookie is a bearer secret.** Anyone who learns it can reach the origin. Use a long random value,
-  share it out-of-band, rotate it. `--auth` adds a mutual challenge-response so a leaked *relay-visible*
-  value alone can't hijack the session — but leaking the cookie itself is unavoidable (it's the shared
-  secret).
+- **The cookie is the clients' password.** Anyone who learns it can reach the origin. Use a long
+  random value, share it out-of-band, rotate it. The relay never receives it, but it can test
+  guesses offline, so a short one is not safe. Changing the cookie also changes the
+  fingerprints, so give clients the new address too.
+- **The key directory is the origin's identity.** Whoever copies it can pose as the origin. They
+  cannot decrypt traffic recorded earlier.
+- **The relay still sees metadata.** Both IP addresses, timing and sizes. It cannot read content.
 - **SHA-256 is the default puzzle.** It's ASIC/GPU-friendly, so a hardware attacker clears it faster than
   an honest phone. Use `--pow equix` (memory-hard) if that matters for your threat model.
 - **No volumetric defense.** A flood that saturates the link wins before the puzzle is read. Front it

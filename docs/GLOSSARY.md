@@ -283,8 +283,8 @@ flowchart TB
 
 - **Rendezvous** — A meeting pattern where a hidden origin never publishes a
   routable address. Instead client and origin meet at a relay that only ever
-  handles ciphertext, so the relay learns neither party's secrets and the origin's
-  location stays hidden.
+  handles ciphertext, so the relay learns neither party's secrets. The origin's address
+  stays hidden from clients and the public, though not from the relay it dials.
   - _In Gyre:_ `gyre-shield` provides the rendezvous relay for inbound
     origin-hiding; encryption terminates only at the origin, never at the
     intermediary.

@@ -143,7 +143,7 @@ manufactures a crowd (decisions [D3](#appendix-a--decisions-log-d1-d22),
 ## 5. Inbound rotor — mechanisms
 
 - **Rendezvous**: the origin publishes no routable address; clients meet it at a
-  relay that only ever sees ciphertext, and TLS/Noise terminates *only at the
+  relay that only ever sees ciphertext, and TLS 1.3 terminates *only at the
   origin* — no intermediary holds plaintext.
 - **Moving-target-defense** address hopping via `HMAC(key, time_window)`: the
   reachable surface moves; authorised clients follow it, scanners can't. (Serves a
@@ -220,7 +220,8 @@ established, known-good crates and do not build crypto or transport from scratch
 > This is the *target* stack. **Transport today is length-prefixed frames over async
 > TCP** in every shipped binary. **QUIC (S5) is a tested library that no binary uses yet, and
 > MASQUE is not implemented**; neither has any bearing on the anonymity properties (see
-> [ROADMAP.md](ROADMAP.md)). Noise/WireGuard, Snowflake, libsignal, threshold-BLS and
+> [ROADMAP.md](ROADMAP.md)). The inbound tunnel through a rendezvous relay is TLS 1.3 over
+> that TCP. Noise/WireGuard, Snowflake, libsignal, threshold-BLS and
 > Shadow are named as the direction of travel, not as things wired in today.
 
 ---

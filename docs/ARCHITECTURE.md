@@ -171,9 +171,10 @@ Honest ceilings, in-line where they belong:
 ## 3. Life of an inbound connection
 
 The origin never publishes a reachable address. It dials **out** to a rendezvous
-relay behind a cookie; the client finds the moving ingress by computing
-`HMAC(key, window)`, pays admission (a PoW puzzle or an unlinkable capability token),
-and the relay splices opaque bytes between the two — never seeing plaintext.
+relay and waits under an ID made from a shared cookie; the client finds the moving ingress by
+computing `HMAC(key, window)`, pays admission (a PoW puzzle or an unlinkable capability
+token), and the relay splices opaque bytes between the two. Those bytes are TLS 1.3 that ends
+at the client and the origin, so the relay never sees plaintext.
 
 ```mermaid
 sequenceDiagram
@@ -184,7 +185,7 @@ sequenceDiagram
     participant Dir as Directory or PIR
 
     Note over O: Publishes NO inbound address
-    O->>RP: dial(rp, cookie) — outbound connection, parked behind a cookie
+    O->>RP: dial(rp, ID) — outbound connection, parked under HMAC(cookie, relay)
     Cl->>Dir: fetch rendezvous descriptor<br/>(gyre-pir 2-server query if the target is sensitive)
     alt Proof-of-work admission
         Cl->>Cl: Puzzle::solve() — cost scales with difficulty_for_load(load)
@@ -192,21 +193,26 @@ sequenceDiagram
         Cl->>Cl: blind() then unblind() a previously issued token
     end
     Cl->>Cl: current_ingress(now) = HMAC(key, window) over candidates
-    Cl->>RP: connect to the current MTD ingress, present matching cookie<br/>(+ PoW solution or token to redeem)
-    RP->>RP: match cookies, verify admission, splice opaque bytes
-    RP-->>O: bytes relayed (content-blind splice — the relay never parses them)
-    Note over Cl,O: End-to-end encryption is the endpoints' job, layered above this splice
+    Cl->>RP: connect to the current MTD ingress, present the matching ID<br/>(+ PoW solution or token to redeem)
+    RP->>RP: match IDs, verify admission, splice opaque bytes
+    Cl->>O: TLS 1.3 handshake through the splice — client checks the pinned fingerprint
+    Cl->>O: proof of the cookie, tied to this TLS connection
+    O-->>Cl: reply — the relay forwarded only ciphertext
 ```
 
 Honest ceilings:
 
-- **The rendezvous relay is content-blind, but Gyre does not yet supply the
-  end-to-end encryption.** `rendezvous::dial` / `copy_bidirectional` splice *opaque*
-  bytes — the relay never parses them — but an end-to-end tunnel (TLS/Noise
-  terminating only at the origin) is the endpoints' responsibility and is **not**
-  part of the current demo, which splices cleartext. The relay's blindness is
-  structural; the confidentiality of what flows through it is not yet built here.
-
+- **The relay cannot read messages, but it is not blind.** `gyre-reach` and `gyre-origin` run
+  TLS 1.3 through the splice (`gyre_net::tls`, `gyre_cli::secure`), and a test records a
+  relay's whole view to check that messages are not in it. The relay still learns both IP
+  addresses, timing, sizes and the service's ID, and can drop or delay connections.
+  - The origin has a separate key and certificate for each relay, so relays comparing notes
+    cannot match it by certificate. They can still match its IP address.
+  - A stolen cookie lets a thief connect as a client, but not pose as the origin. A stolen
+    origin key lets a thief pose as the origin, but not read recorded traffic. That last point
+    rests on TLS 1.3's key exchange, not on a test of ours.
+  - `cargo run -p gyre-shield` still splices cleartext, because it demonstrates the relay
+    alone. The older modes behind `--insecure-no-tls` do not reliably protect messages either.
 - **Serves a closed / authorized client set** (**D22**): MTD ingress derivation needs
   a client-held `key`, so scanners without it cannot pre-target a stable address — but
   arbitrary open-web clients cannot either. This is a trust-topology win for
@@ -234,7 +240,7 @@ description.
 | `gyre-common` | `DEFAULT_HOPS`, `FlowClass::{Fast, Mix}`, `FlowClass::default_mean_hop_delay` | Dependency-free shared constants and the per-flow service-level enum sealed inside the onion. |
 | `gyre-sphinx` | `Relay` (`new`, `process`), `wrap`, `wrap_with_delays`, `unwrap`, `Unwrapped`, `exponential_delays`, `packet_to_bytes` / `packet_from_bytes`, re-exports `Node`, `Delay` | Ergonomic, typed wrapper over the `sphinx-packet` format — no relay learns both ends. Does **not** roll its own crypto (**D11**). |
 | `gyre-fec` | `Fragment`, `encode(msg, msg_id, data, parity)`, `Reassembler` (`insert`) | Reed–Solomon `m`-of-`k` erasure coding: fragment a message, reassemble from any `data` shards. |
-| `gyre-net` | `RelayServer` (`new`, `verbose`, `serve`), `Directory` (`from_entries`, `lookup`), `send_onion`, `emit_loops`, `write_frame` / `read_frame`, `MAX_FRAME` | Async TCP transport, in-memory directory, relay server, per-hop mixing and Loopix cover-loop emission. |
+| `gyre-net` | `RelayServer` (`new`, `verbose`, `serve`), `Directory` (`from_entries`, `lookup`), `send_onion`, `emit_loops`, `write_frame` / `read_frame`, `MAX_FRAME`; `tls::{Identity, connect, Acceptor, channel_binding}` | Async TCP transport, in-memory directory, relay server, per-hop mixing and Loopix cover-loop emission. TLS 1.3 with a pinned certificate, for the inbound tunnel and QUIC. |
 | `gyre-node` | binary `gyre-node`; integration tests `lanes`, `multipath` | Demo: spins up a local testnet and times a FAST vs MIX flow on the same route; houses the lanes and multipath integration tests. |
 | `gyre-adversary` | `Scenario`, `Correlation`, `timing_correlation`, `timing_correlation_avg`, `partial_observer_reach`, `Rng` | **The GATE.** A deterministic partial-observer timing model that measures correlation vs a baseline and the multipath exposure trade-off, then issues a verdict. |
 | `gyre-shield` | `IngressSchedule` (`current_ingress`, `ingress_at`), `Puzzle` (`solve`, `verify`), `Solution`, `difficulty_for_load`, `leading_zero_bits`; `rendezvous::{RendezvousRelay, dial, Cookie}`; `token::{Issuer, blind, unblind, Token}` | The inbound rotor: MTD ingress hopping via `HMAC(key, window)`, load-scaled PoW admission, cookie-based rendezvous splicing, and blind VOPRF capability tokens. |

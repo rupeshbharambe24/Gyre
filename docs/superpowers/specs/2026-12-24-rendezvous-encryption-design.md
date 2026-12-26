@@ -1,6 +1,6 @@
 # Encrypting traffic through the rendezvous relay
 
-Status: **approved 2026-12-26, not built yet.** Tracks issue #23.
+Status: **built 2026-12-26** (approved the same day). Tracks issue #23.
 
 ## Why
 

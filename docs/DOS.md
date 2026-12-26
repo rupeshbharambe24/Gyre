@@ -167,8 +167,9 @@ PoW, quotas, a WAF), not the relay's. Gyre prices *admission*, the same scope as
   origin IP routinely leaks (historical DNS, cert SANs, direct-route misconfig) and is flooded
   *around* the scrubber — that is how most "protected" sites actually die. A dial-out origin
   has no back-door address to leak.
-- **BUILT — fungible relay:** the relay is a pure opaque byte-pump holding no location secret,
-  so flooding one leaks nothing and costs the attacker only a commodity meeting point.
+- **BUILT — fungible relay:** the relay only pumps opaque bytes, so flooding one leaks nothing
+  and takes out only a commodity meeting point. Its *operator* does see the address
+  the origin dials from.
 - **BUILT (closed set) — MTD ingress hopping:** the ingress is `HMAC(key, window)`, so even the
   relay address can't be pre-aimed by a party without the key.
 - **BUILT — multi-relay pool + client failover:** the origin parks on *k* relays under
@@ -176,10 +177,16 @@ PoW, quotas, a WAF), not the relay's. Gyre prices *admission*, the same scope as
   `gyre-reach` with repeated `--rendezvous`). Flooding one drops it from the pool; denying the
   service requires flooding all *k*, dividing the attacker's per-target volume by *k*. Honest
   limit: dilution is **linear** — each relay still must survive its 1/k share (D22 per relay).
-- **BUILT — authenticated cookies (`--auth`):** the relay matches on a one-way
-  `HMAC(cookie, …)`, and the client and origin prove knowledge of the cookie to each other
-  end-to-end, so a party that learns only the relay-visible ID cannot take the session. Leaking
-  the cookie itself is still fatal: it is the shared secret.
+- **BUILT — encrypted, authenticated meetings:** the relay matches on a one-way
+  `HMAC(cookie, relay)` and never gets the cookie. The client and origin then run TLS 1.3
+  through it: the client checks the origin's pinned key, and proves it knows the cookie with a
+  value tied to that connection. Someone who learns only the relay-visible ID can take a turn
+  and be refused, but cannot read, alter or impersonate. That turn costs them the admission
+  puzzle and holds the origin on that relay for at most 10 seconds. A leaked cookie lets a
+  thief in as a client, so rotate it.
+- **What the relay itself learns:** both IP addresses (the origin's too, since it dials in),
+  timing, sizes, and the per-relay ID. It can drop or delay connections. A relay that guesses
+  a weak cookie can connect as a client, so use a long random one.
 
 > **Quantified honestly:** origin-hiding takes the cost to hit the *origin* from ~free to
 > *impossible — no address exists*, and takes the cost to deny the *service* from flooding one
@@ -248,7 +255,7 @@ completed this session.
 | 5 | Concurrent-splice count cap | minor | `splice_timeout` bounds how *long* a spliced pair lives; nothing bounds how *many* exist at once |
 | ✅ | Rate-aware AIMD difficulty controller (prop-327) | done | `gyre-shield::effort`; difficulty = max(occupancy, attempt-rate); test confirmed to discriminate |
 | ✅ | Memory-hard PoW via pure-Rust `equix`/`hashx` | done, operator-selectable | `gyre-shield::pow`: pluggable `PowAlgorithm` trait, `EquixPow` behind `--features equix` (LGPL isolated); SHA-256 stays the MIT default. Threaded through the live gate **and the daemon** — `gyre-rendezvous --pow equix` runs a memory-hard gate, demonstrated across real processes (a client solves Equi-X and is admitted). Algorithm bound into the challenge tag, fail-closed on unsupported (refuses `--pow equix` loudly if not built with the feature). Adversarially reviewed (0 findings) |
-| ✅ | Authenticated cookies | done | Relay matches on `HMAC(cookie)`; mutual challenge-response closes the hijack race (`--auth`) |
+| ✅ | Authenticated cookies | done | Relay matches on `HMAC(cookie, relay)`; TLS 1.3 with a pinned origin key and a per-connection client proof closes the hijack race. Always on |
 | ✅ | Multi-relay pool | done | Origin parks on k relays, client fails over; dilutes a relay flood ~linearly by *k* (`--rendezvous` × k) |
 | ✅ | Splice lifetime timeout | done | `RelayConfig.splice_timeout` bounds a spliced pair's total lifetime; a stuck splice can't hold a slot forever (`--splice-timeout-secs`) |
 | ✅ | Client difficulty cap | done | A client refuses an absurd difficulty from a malicious relay (≤24 bits) instead of spinning forever; origin park dial is time-bounded with backoff |

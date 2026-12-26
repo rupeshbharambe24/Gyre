@@ -48,7 +48,8 @@ echo       Relay     : %RELAY%   - guarded, proof-of-work admission
 echo       Hidden origin parked behind cookie "%COOKIE%"
 echo.
 echo   Try it in another terminal:
-echo       reach it: %BIN%\gyre-reach.exe --rendezvous %RELAY% --cookie %COOKIE% --message hello
+echo       reach it: %BIN%\gyre-reach.exe --rendezvous ADDRESS --cookie %COOKIE% --message hello
+echo                 (ADDRESS is what the "gyre-origin" window shows after "clients use: --rendezvous")
 echo       flood it: %BIN%\gyre-reach.exe --rendezvous %RELAY% --flood 200    (watch the dashboard)
 echo.
 echo   Close the "gyre-relay" window to stop Gyre.
