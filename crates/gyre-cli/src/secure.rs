@@ -19,7 +19,7 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 /// How long a peer has, from its first byte, to finish the handshake and prove itself. The
-/// origin serves one client at a time on each relay, so a stalled peer must not hold it.
+/// origin serves a limited number of clients at once, so a stalled peer must not hold a place.
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long an origin waits on a parked connection for a client's first byte. It cannot tell
@@ -44,6 +44,8 @@ pub enum Error {
     TimedOut,
     /// Nothing arrived within [`PARK_LIMIT`].
     Silent,
+    /// The origin could not connect to the service behind it.
+    Service(String),
 }
 
 impl std::fmt::Display for Error {
@@ -54,11 +56,18 @@ impl std::fmt::Display for Error {
             Error::Closed => write!(f, "the client left before proving itself"),
             Error::TimedOut => write!(f, "the client took too long"),
             Error::Silent => write!(f, "nothing arrived for {} s", PARK_LIMIT.as_secs()),
+            Error::Service(why) => write!(f, "could not connect to the service at {why}"),
         }
     }
 }
 
 impl std::error::Error for Error {}
+
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Self {
+        Error::Net(e.into())
+    }
+}
 
 impl From<gyre_net::Error> for Error {
     fn from(e: gyre_net::Error) -> Self {
@@ -87,20 +96,26 @@ where
     Ok(stream)
 }
 
+/// Wait up to [`PARK_LIMIT`] for a client on a connection parked at a relay. `false` means the
+/// relay closed the connection before one came.
+pub async fn client_arrived(stream: &TcpStream) -> Result<bool, Error> {
+    let mut first_byte = [0u8; 1];
+    let arrived = tokio::time::timeout(PARK_LIMIT, stream.peek(&mut first_byte))
+        .await
+        .map_err(|_| Error::Silent)?;
+    Ok(arrived? > 0)
+}
+
 /// Meet a client as the origin, on a connection parked at a relay.
 ///
-/// Waits up to [`PARK_LIMIT`] for a client; `Ok(None)` means the relay closed the connection
-/// before one came. Once the first byte arrives, [`HANDSHAKE_TIMEOUT`] applies.
+/// Waits as [`client_arrived`] does, and `Ok(None)` means none came. After that,
+/// [`HANDSHAKE_TIMEOUT`] applies.
 pub async fn accept(
     stream: TcpStream,
     acceptor: &Acceptor,
     cookie: &[u8],
 ) -> Result<Option<TlsStream<TcpStream>>, Error> {
-    let mut first_byte = [0u8; 1];
-    let arrived = tokio::time::timeout(PARK_LIMIT, stream.peek(&mut first_byte))
-        .await
-        .map_err(|_| Error::Silent)?;
-    if arrived.map_err(gyre_net::Error::from)? == 0 {
+    if !client_arrived(&stream).await? {
         return Ok(None);
     }
 

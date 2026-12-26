@@ -21,6 +21,7 @@ pub mod dashboard;
 pub mod keys;
 pub mod mode;
 pub mod secure;
+pub mod tunnel;
 
 use std::net::SocketAddr;
 
@@ -101,6 +102,18 @@ pub fn parse_relays(args: &[String]) -> Result<Vec<PeerArg>, String> {
 /// Read a `--flag value` argument.
 pub fn flag(args: &[String], name: &str) -> Option<String> {
     args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone())
+}
+
+/// Read a `--flag value` argument whose absence changes what the program does. The flag without
+/// a usable value is an error, so that an unset shell variable is not mistaken for no flag.
+pub fn flag_with_value(args: &[String], name: &str) -> Result<Option<String>, String> {
+    if !args.iter().any(|a| a == name) {
+        return Ok(None);
+    }
+    match flag(args, name) {
+        Some(value) if !value.is_empty() && !value.starts_with("--") => Ok(Some(value)),
+        _ => Err(format!("{name} needs a value")),
+    }
 }
 
 /// Read **every** value of a repeated `--flag value` argument, in order. Used for a relay pool
@@ -465,6 +478,23 @@ mod tests {
             "LSB stego expands the payload ~8x — a real wire cost"
         );
         assert_eq!(s.deobfuscate(&wire).unwrap(), payload, "and it round-trips");
+    }
+
+    #[test]
+    fn a_flag_without_its_value_is_not_the_same_as_no_flag() {
+        let read = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+            flag_with_value(&args, "--forward")
+        };
+        assert_eq!(read(&["--cookie", "x"]), Ok(None));
+        assert_eq!(read(&["--forward", "a:1"]), Ok(Some("a:1".to_string())));
+        for bad in [
+            &["--forward"][..],
+            &["--forward", ""],
+            &["--forward", "--cookie", "x"],
+        ] {
+            assert!(read(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

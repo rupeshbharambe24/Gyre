@@ -76,12 +76,15 @@ pub fn cookie_from_args(args: &[String], mode: &Mode) -> Result<String, String> 
 /// Options are written `--name value`. The `--name=value` form would be ignored, which for
 /// some of these is dangerous, so it is refused.
 fn refuse_equals_form(args: &[String]) -> Result<(), String> {
-    const TAKES_VALUE: [&str; 9] = [
+    const TAKES_VALUE: [&str; 12] = [
         "--rendezvous",
         "--cookie",
         "--key-dir",
         "--reply",
         "--message",
+        "--forward",
+        "--max-connections",
+        "--listen",
         "--obfs",
         "--context",
         "--flood",

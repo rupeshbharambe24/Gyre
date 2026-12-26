@@ -2,15 +2,20 @@
 //! *without publishing any inbound address*.
 //!
 //! It dials *out* to one or more `gyre-rendezvous` relays, solves the admission puzzle, parks
-//! under an ID made from a shared cookie, and answers requests. It never binds a listener, so
-//! there is no origin IP anywhere for a volumetric attacker to target — the onion-service
-//! model.
+//! under an ID made from a shared cookie, and connects clients to a service. It never binds a
+//! listener, so there is no origin IP anywhere for a volumetric attacker to target — the
+//! onion-service model.
 //!
 //! ```text
-//! gyre-origin --rendezvous 203.0.113.7:9500 --cookie my-service --reply "origin says"
+//! gyre-origin --rendezvous 203.0.113.7:9500 --cookie my-service --forward 127.0.0.1:8080
 //! # a POOL: park on several relays so flooding one does not take the service down
-//! gyre-origin --rendezvous 203.0.113.7:9500 --rendezvous 198.51.100.4:9500 --cookie svc
+//! gyre-origin --rendezvous 203.0.113.7:9500 --rendezvous 198.51.100.4:9500 --cookie svc ...
 //! ```
+//!
+//! With `--forward`, clients that know the cookie reach that TCP service, and nobody else can.
+//! The service sees all of them as coming from this machine, so anything that trusts local
+//! connections will trust them. Without it, the origin only answers messages with `--reply`,
+//! which is enough to try the relay out.
 //!
 //! Messages are encrypted end to end with TLS 1.3, so the relays cannot read them. On first
 //! run the origin makes a private key for each relay in `--key-dir`, and prints the address
@@ -32,15 +37,36 @@ use std::time::Duration;
 use gyre_cli::address::RelayAddress;
 use gyre_cli::keys::load_or_create;
 use gyre_cli::mode::{cookie_from_args, mode_from_args, Mode};
-use gyre_cli::{flag, flags, obfuscator, rendezvous_id_for, secure, Session};
+use gyre_cli::{
+    flag, flag_or, flag_with_value, flags, obfuscator, rendezvous_id_for, secure, tunnel, Session,
+};
 use gyre_net::tls::Acceptor;
 use gyre_net::{read_frame_obfuscated, write_frame_obfuscated};
-use gyre_shield::rendezvous::dial_admitted;
+use gyre_shield::rendezvous::{dial_admitted_as, Side};
 use tokio::net::TcpStream;
+use tokio::sync::Semaphore;
+use tokio::time::{sleep, timeout, Instant};
+
+/// Connections kept waiting on each relay, so that clients who arrive together are all met at
+/// once. A client who finds none waiting is met a few round trips later.
+const WAITING: usize = 4;
+
+/// The pause after a relay refuses or drops a connection, before trying again.
+const RETRY: Duration = Duration::from_millis(500);
+
+/// What clients get.
+enum Service {
+    /// An answer to one message, starting with this text.
+    Reply(String),
+    /// A connection to the TCP service at this address.
+    Forward(String),
+}
 
 struct OriginConfig {
     cookie: Vec<u8>,
-    reply_prefix: String,
+    service: Service,
+    /// Clients served at once on each relay.
+    max_connections: usize,
     mode: Mode,
 }
 
@@ -69,6 +95,11 @@ fn start(args: &[String]) -> Result<Vec<tokio::task::JoinHandle<()>>, String> {
     let mode = mode_from_args(args)?;
     let relays = relays_from_args(args)?;
     let cookie = cookie_from_args(args, &mode)?;
+    let service = service_from_args(args, &mode)?;
+    let max_connections = match flag_or(args, "--max-connections", 64)? {
+        0 => return Err("--max-connections must be at least 1".to_string()),
+        n => n,
+    };
     let key_dir = PathBuf::from(flag(args, "--key-dir").unwrap_or("gyre-origin-keys".into()));
     if args.iter().any(|a| a == "--auth") {
         eprintln!("gyre-origin: note: --auth is no longer needed, it is always on");
@@ -108,15 +139,39 @@ fn start(args: &[String]) -> Result<Vec<tokio::task::JoinHandle<()>>, String> {
         ),
     }
 
+    match &service {
+        Service::Forward(to) => println!(
+            "  connecting clients to {to}, at most {max_connections} at once on each relay"
+        ),
+        Service::Reply(_) => println!("  only answering messages; --forward carries a service"),
+    }
+
     let cfg = Arc::new(OriginConfig {
         cookie: cookie.into_bytes(),
-        reply_prefix: flag(args, "--reply").unwrap_or_else(|| "origin answers".to_string()),
+        service,
+        max_connections,
         mode,
     });
     Ok(doors
         .into_iter()
         .map(|(relay, acceptor)| tokio::spawn(serve_relay(relay, acceptor, cfg.clone())))
         .collect())
+}
+
+fn service_from_args(args: &[String], mode: &Mode) -> Result<Service, String> {
+    let reply = flag(args, "--reply");
+    let Some(forward) = flag_with_value(args, "--forward")? else {
+        let reply = reply.unwrap_or_else(|| "origin answers".to_string());
+        return Ok(Service::Reply(reply));
+    };
+    if reply.is_some() {
+        return Err("--forward and --reply contradict each other".to_string());
+    }
+    if *mode != Mode::Tls {
+        return Err("--forward needs encryption; remove --insecure-no-tls".to_string());
+    }
+    tunnel::check_service(&forward).map_err(|e| format!("bad --forward: {e}"))?;
+    Ok(Service::Forward(forward))
 }
 
 fn relays_from_args(args: &[String]) -> Result<Vec<SocketAddr>, String> {
@@ -141,49 +196,94 @@ fn relays_from_args(args: &[String]) -> Result<Vec<SocketAddr>, String> {
         .collect()
 }
 
-/// Park on one relay forever: park, serve one request, re-park. Transient relay failures back
-/// off and retry so the origin re-appears when the relay recovers.
+/// Keep connections waiting on one relay forever, and serve each client that arrives in its own
+/// task. Transient relay failures back off and retry so the origin re-appears when the relay
+/// recovers.
 async fn serve_relay(relay: SocketAddr, acceptor: Option<Acceptor>, cfg: Arc<OriginConfig>) {
     // The relay matches on this ID. It never gets the cookie the ID is made from.
     let id = rendezvous_id_for(&cfg.cookie, &relay);
+    let places = Arc::new(Semaphore::new(cfg.max_connections));
+    let waiting = Arc::new(Semaphore::new(WAITING));
 
     loop {
-        // Bound the park attempt: a relay that accepts the connection but stalls (or is
-        // malicious) must not hang this task forever — the difficulty cap in `dial_admitted`
-        // stops an infinite solve, and this timeout stops a stalled handshake.
-        let dial = tokio::time::timeout(Duration::from_secs(20), dial_admitted(relay, &id));
-        let stream = match dial.await {
-            Ok(Ok(s)) => s,
-            Ok(Err(e)) => {
-                eprintln!("gyre-origin [{relay}]: park failed: {e}; retrying");
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                continue;
-            }
-            Err(_) => {
-                eprintln!("gyre-origin [{relay}]: park timed out; retrying");
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                continue;
-            }
-        };
+        let place = places.clone().acquire_owned().await.expect("never closed");
+        let wait = waiting.clone().acquire_owned().await.expect("never closed");
+        let stream = park(relay, &id).await;
 
-        let served = match &acceptor {
-            Some(acceptor) => {
-                let reply = |request: &[u8]| reply_to(request, &cfg);
-                secure::answer(stream, acceptor, &cfg.cookie, reply)
-                    .await
-                    .map_err(|e| match e {
-                        secure::Error::Silent => format!("{e}; parking again"),
-                        _ => format!("rejected a peer: {e}"),
-                    })
+        let (acceptor, cfg) = (acceptor.clone(), cfg.clone());
+        tokio::spawn(async move {
+            let parked_at = Instant::now();
+            let arrived = secure::client_arrived(&stream).await;
+            if !matches!(arrived, Ok(true)) && parked_at.elapsed() < RETRY {
+                // The relay will not have us just now. Do not solve puzzles in a tight loop.
+                sleep(RETRY).await;
             }
-            None => serve_insecure(stream, &cfg).await,
-        };
-        match served {
-            Ok(Some(bytes)) => {
-                println!("  [{relay}] served a request ({bytes} bytes) and re-parking")
+            drop(wait); // another connection can take over the waiting
+            let served = match arrived {
+                Ok(true) => serve_client(stream, acceptor, &cfg).await,
+                Ok(false) => Ok(None), // the relay closed it, as it does after a while
+                Err(e) => Err(format!("{e}; parking again")),
+            };
+            match served {
+                Ok(Some(what)) => println!("  [{relay}] {what}"),
+                Ok(None) => {}
+                Err(e) => eprintln!("gyre-origin [{relay}]: {e}"),
             }
-            Ok(None) => { /* peer went away before sending; re-park */ }
-            Err(e) => eprintln!("gyre-origin [{relay}]: {e}"),
+            drop(place);
+        });
+    }
+}
+
+/// Leave one connection waiting at the relay. Tries until it works.
+async fn park(relay: SocketAddr, id: &[u8]) -> TcpStream {
+    loop {
+        // Bound the attempt: a relay that accepts the connection but stalls (or is malicious)
+        // must not hang this task forever — the difficulty cap in `dial_admitted_as` stops an
+        // infinite solve, and this timeout stops a stalled handshake.
+        let dial = dial_admitted_as(relay, id, Side::Origin);
+        match timeout(Duration::from_secs(20), dial).await {
+            Ok(Ok(stream)) => {
+                let _ = tunnel::prepare(&stream); // it works without, only less well
+                return stream;
+            }
+            Ok(Err(e)) => eprintln!("gyre-origin [{relay}]: park failed: {e}; retrying"),
+            Err(_) => eprintln!("gyre-origin [{relay}]: park timed out; retrying"),
+        }
+        sleep(RETRY).await;
+    }
+}
+
+/// Serve one client that has arrived. Returns what was done, for the log.
+async fn serve_client(
+    stream: TcpStream,
+    acceptor: Option<Acceptor>,
+    cfg: &OriginConfig,
+) -> Result<Option<String>, String> {
+    let Some(acceptor) = acceptor else {
+        let served = serve_insecure(stream, cfg).await?;
+        return Ok(served.map(|bytes| format!("answered a message ({bytes} bytes)")));
+    };
+    let rejected = |e| format!("rejected a peer: {e}");
+    match &cfg.service {
+        Service::Reply(prefix) => {
+            let reply = |request: &[u8]| reply_to(request, prefix);
+            let served = secure::answer(stream, &acceptor, &cfg.cookie, reply).await;
+            let bytes = served.map_err(rejected)?;
+            Ok(bytes.map(|bytes| format!("answered a message ({bytes} bytes)")))
+        }
+        Service::Forward(service) => {
+            let client = secure::accept(stream, &acceptor, &cfg.cookie).await;
+            let Some(client) = client.map_err(rejected)? else {
+                return Ok(None);
+            };
+            match tunnel::serve(client, service).await {
+                Ok(Some(tunnel::Carried { up, down })) => Ok(Some(format!(
+                    "carried a connection ({up} bytes in, {down} bytes out)"
+                ))),
+                Ok(None) => Ok(None),
+                Err(e @ secure::Error::Service(_)) => Err(e.to_string()),
+                Err(e) => Err(format!("a connection was cut short: {e}")),
+            }
         }
     }
 }
@@ -193,11 +293,14 @@ async fn serve_insecure(
     mut stream: TcpStream,
     cfg: &OriginConfig,
 ) -> Result<Option<usize>, String> {
-    let Mode::Insecure {
-        obfs,
-        forward_secret,
-        context,
-    } = &cfg.mode
+    let (
+        Mode::Insecure {
+            obfs,
+            forward_secret,
+            context,
+        },
+        Service::Reply(prefix),
+    ) = (&cfg.mode, &cfg.service)
     else {
         return Err("no key for this relay".to_string());
     };
@@ -211,7 +314,7 @@ async fn serve_insecure(
     let Some(request) = request.map_err(|e| format!("read error: {e}"))? else {
         return Ok(None);
     };
-    let reply = reply_to(&request, cfg);
+    let reply = reply_to(&request, prefix);
     match session.as_mut() {
         Some(s) => s.send(&mut stream, &reply).await,
         None => write_frame_obfuscated(&mut stream, obfs.as_ref(), &reply).await,
@@ -220,6 +323,6 @@ async fn serve_insecure(
     Ok(Some(request.len()))
 }
 
-fn reply_to(request: &[u8], cfg: &OriginConfig) -> Vec<u8> {
-    [cfg.reply_prefix.as_bytes(), b": ", request].concat()
+fn reply_to(request: &[u8], prefix: &str) -> Vec<u8> {
+    [prefix.as_bytes(), b": ", request].concat()
 }

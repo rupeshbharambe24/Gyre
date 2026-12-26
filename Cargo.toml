@@ -66,6 +66,9 @@ thiserror = "2"
 criterion = { version = "0.5", default-features = false, features = [
     "cargo_bench_support",
 ] }
+# Already in the tree through tokio. Used to ask the system to notice when the other end of an
+# idle connection has disappeared, which tokio has no call for.
+socket2 = "0.6"
 # Property-based testing (dev-only). Generates thousands of inputs per run and
 # shrinks any failure to a minimal counterexample. Runs on stable, in CI.
 proptest = "1"
