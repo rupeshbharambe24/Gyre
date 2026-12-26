@@ -105,7 +105,8 @@ guarded path.
 | Spent set bounded by TTL, not traffic | **BUILT** | `admission.rs` prunes on `redeem`; test `the_spent_set_is_bounded_by_ttl_not_by_traffic` |
 | Per-frame allocation bound (`MAX_FRAME` = 1 MiB) | **BUILT** | `gyre-net` `read_frame` rejects before allocating |
 | Parked-stream **TTL reaper** (evict idle parks by age) | **BUILT** | `RelayConfig.parked_ttl`; background sweep at half-TTL; test `a_guarded_relay_reaps_a_parked_stream_that_is_never_met` |
-| Splice lifetime timeout | ✅ done | `RelayConfig.splice_timeout` caps a spliced pair's total lifetime (`--splice-timeout-secs`); a stuck splice can't hold the slot forever |
+| Splice lifetime timeout | ✅ done | `RelayConfig.splice_timeout` caps a spliced pair's total lifetime (`--splice-timeout-secs`); a stuck splice can't hold the slot forever. It also cuts honest long connections, so raise it for those |
+| Clients joined only to origins | **BUILT** | Each peer states its `Side`; same sides wait in line instead of being joined to each other; test `clients_wait_in_line_and_never_meet_each_other` |
 | Kernel SYN cookies (half-open flood) | **NEVER** (host) | below `accept()`; OS config |
 | Volumetric SYN / link saturation | **NEVER** (D22) | scrubber territory |
 
@@ -181,11 +182,15 @@ PoW, quotas, a WAF), not the relay's. Gyre prices *admission*, the same scope as
   `HMAC(cookie, relay)` and never gets the cookie. The client and origin then run TLS 1.3
   through it: the client checks the origin's pinned key, and proves it knows the cookie with a
   value tied to that connection. A leaked cookie lets a thief in as a client, so rotate it.
-- **Not solved — taking the origin's turn:** someone who learns only the relay-visible ID cannot
-  read, alter or impersonate, but can be joined to the origin and waste its time. The ID
-  crosses the network unencrypted, so anyone on the path can learn it. Each turn costs them one
-  admission puzzle and keeps other clients off **that relay** for up to 2 minutes if they stay
-  silent, or 10 seconds once they send a byte. A pool helps: clients use another relay.
+- **Not solved — getting in the way:** someone who learns only the relay-visible ID cannot
+  read, alter or impersonate, but can stand between clients and the origin. The ID crosses the
+  network unencrypted, so anyone on the path can learn it. A pool helps, because clients use
+  another relay.
+  - *As a silent client:* the origin keeps 4 connections waiting on each relay. Occupying all
+    of them costs 4 admission puzzles, and keeps other clients off **that relay** for up to
+    2 minutes, or 10 seconds once the attacker sends a byte.
+  - *As a false origin:* a client that is joined to one refuses its key and gives up on that
+    relay. Each client turned away costs the attacker one puzzle.
 - **What the relay itself learns:** both IP addresses (the origin's too, since it dials in),
   timing, sizes, and the per-relay ID. It can drop or delay connections. It can also test
   guesses at the cookie offline, as can anyone on the path who sees the ID, and a right guess

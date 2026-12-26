@@ -306,6 +306,20 @@ a matrix, not a stack — D10). Shipped in landing order 1, 2, 4, 6, 5; Addition
 
 ### Changed
 
+- **The Shield carries real TCP services.** `gyre-origin --forward host:port` connects clients
+  to a service on its side, and `gyre-reach --listen ip:port` accepts ordinary connections and
+  carries each one there. Before, the origin could only answer with a test reply.
+  - The origin serves up to `--max-connections` clients at once on each relay (default 64). It
+    used to serve one at a time.
+  - Peers now tell the relay whether they are a client or an origin, and the relay joins only
+    opposite sides. Before, two clients that arrived together were joined to each other and
+    both failed. Several of one side wait in line, and any that have hung up are skipped.
+  - A connection that a relay cuts ends with an error on both sides, not as if it were complete.
+  - The service sees every client as coming from the origin's machine, and by default the relay
+    cuts a connection after 5 minutes. See [`docs/DEPLOY.md`](docs/DEPLOY.md).
+  - Occupying the origin's waiting connections on a relay now takes 4 admission puzzles, not 1.
+  - **Breaking.** Relays must be updated too: an older one refuses peers that state their side.
+  - The relay no longer counts sessions that end with a reset as refused connections.
 - **Client and origin now encrypt through the rendezvous relay, on by default (#23).**
   `gyre-reach` and `gyre-origin` run TLS 1.3 that ends only at those two programs. Before,
   the relay could read everything unless both used `--auth`.
@@ -325,7 +339,7 @@ a matrix, not a stack — D10). Shipped in landing order 1, 2, 4, 6, 5; Addition
     it never learns where the origin is, or learns nothing. That was wrong, because the origin
     dials it.
   - Not solved: someone who learns the relay-visible ID cannot read or impersonate, but can keep
-    clients off that relay for up to 2 minutes per admission puzzle.
+    clients off that relay for a while. See [`docs/DOS.md`](docs/DOS.md).
 - **TLS now uses `aws-lc-rs` instead of `ring`**, for post-quantum key exchange
   (`X25519MLKEM768`), in both the new tunnel and QUIC. The first build takes longer because it
   compiles a larger C library.

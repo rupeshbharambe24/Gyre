@@ -173,16 +173,18 @@ inbound address**.
   there; the relay joins it to a client that knows the same shared cookie, copying bytes
   between them. The origin never accepts an inbound connection, so it has no public address
   to find or flood.
+- **Carries real TCP services** — `gyre-origin --forward` connects clients to a web server, SSH
+  or any other TCP service on its machine, and `gyre-reach --listen` gives the client a local
+  address for it. See [Put a service behind it](#put-a-service-behind-it).
 - **End-to-end encryption through the relay** — `gyre-reach` and `gyre-origin` run **TLS 1.3**
   (`rustls`) that ends only at those two programs, so the relay cannot read or alter messages.
   The client pins the fingerprint of the origin's key, and proves it knows the cookie with a
-  value tied to that one connection. A test records everything a relay sees and checks that
-  the request, reply and cookie are not in it.
+  value tied to that one connection. Tests record everything a relay sees and check that
+  neither the cookie nor what was carried is in it.
   > **What the relay still learns.** The IP addresses of the origin *and* the client, when
   > they connect, how much they send, an ID for the service, and that they use TLS. It can
   > also drop or delay them. An operator running their own relay already knows both ends, so
-  > hiding content from the relay matters most on a relay someone else runs. Today the origin
-  > answers with a test reply; carrying a real service's traffic is not built. The DoS
+  > hiding content from the relay matters most on a relay someone else runs. The DoS
   > bounds — parked capacity, a TTL reaper, cookie-length and in-flight caps, a handshake
   > timeout, a rate-aware effort controller — are in [`docs/DOS.md`](docs/DOS.md).
 - **Moving-target-defense (MTD) address hopping** — the public ingress is
@@ -275,6 +277,31 @@ cargo run -p gyre-stego       # LSB steganography (situational)
 > `cargo test --workspace`.
 
 ---
+
+### Put a service behind it
+
+Normally the relay, the service and the client are on three machines. To try it on one, build with
+`cargo build --release -p gyre-cli`, then run each command in its own terminal in
+`target/release`. `SECRET` is a long random value that both sides share, such as the output of
+`openssl rand -hex 32`.
+
+```bash
+# 1. Some service. This one shows the files in the current folder to this machine only.
+python3 -m http.server 8080 --bind 127.0.0.1
+
+# 2. The relay, which has to be reachable by both sides.
+./gyre-rendezvous --listen 127.0.0.1:9500
+
+# 3. The origin, next to the service. It prints the address to give to clients.
+./gyre-origin --rendezvous 127.0.0.1:9500 --cookie SECRET --forward 127.0.0.1:8080
+
+# 4. The client, with that address. Then open http://127.0.0.1:8000
+./gyre-reach --rendezvous 127.0.0.1:9500/<fingerprint> --cookie SECRET --listen 127.0.0.1:8000
+```
+
+By default
+the relay cuts any connection after 5 minutes. Read [`docs/DEPLOY.md`](docs/DEPLOY.md) before
+using this for something real, above all what your service will see.
 
 ## Crate map
 

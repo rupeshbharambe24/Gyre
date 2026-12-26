@@ -176,6 +176,11 @@ computing `HMAC(key, window)`, pays admission (a PoW puzzle or an unlinkable cap
 token), and the relay splices opaque bytes between the two. Those bytes are TLS 1.3 that ends
 at the client and the origin, so the relay never sees plaintext.
 
+Each side tells the relay whether it is a client or an origin, and the relay joins only opposite
+sides. The origin keeps a few connections waiting, and serves every client that arrives over a
+connection of its own. Inside TLS the client asks for a connection, the origin opens one to its
+service, and both programs then copy bytes (`gyre_cli::tunnel`).
+
 ```mermaid
 sequenceDiagram
     autonumber
@@ -197,7 +202,9 @@ sequenceDiagram
     RP->>RP: match IDs, verify admission, splice opaque bytes
     Cl->>O: TLS 1.3 handshake through the splice — client checks the pinned fingerprint
     Cl->>O: proof of the cookie, tied to this TLS connection
-    O-->>Cl: reply — the relay forwarded only ciphertext
+    Cl->>O: asks for a connection
+    O->>O: connects to its own service
+    O-->>Cl: ready — from here both copy bytes, and the relay forwards only ciphertext
 ```
 
 Honest ceilings:
@@ -211,6 +218,9 @@ Honest ceilings:
   - A stolen cookie lets a thief connect as a client, but not pose as the origin. A stolen
     origin key lets a thief pose as the origin, but not read recorded traffic. That last point
     rests on TLS 1.3's key exchange, not on a test of ours.
+  - If the relay cuts a connection, both ends see an error rather than a normal end, so a
+    shortened answer does not look complete. TLS marks the proper end, and the programs reset
+    the local connection when the mark is missing.
   - `cargo run -p gyre-shield` still splices cleartext, because it demonstrates the relay
     alone. The older modes behind `--insecure-no-tls` do not reliably protect messages either.
 - **Serves a closed / authorized client set** (**D22**): MTD ingress derivation needs

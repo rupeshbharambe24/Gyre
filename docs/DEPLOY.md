@@ -88,7 +88,12 @@ cargo build --release -p gyre-cli --features equix
 | `--ttl-secs` | Challenge lifetime |
 | `--parked-ttl-secs` | How long a park may wait without meeting a peer |
 | `--max-cookie-len` | Cookie size, in bytes |
+| `--splice-timeout-secs` | Total time one client connection may last, busy or not (default 300) |
 | `--stats-secs` | Heartbeat interval: parked count + effort load |
+
+**Raise `--splice-timeout-secs` if your service needs long connections.** At the default, a
+download or an SSH session is cut after 5 minutes. A higher value lets each stranger who solves
+the puzzles hold two of the relay's sockets for longer.
 
 The banner states the algorithm and the ceilings. `--pow equix` **refuses to start** unless the binary
 was built with `--features equix` (otherwise the gate would reject everyone — fail-closed by design).
@@ -124,12 +129,14 @@ journalctl -u gyre-rendezvous -f
 
 ## 6 · Connect your service through it
 
-On the machine that runs your actual service (the **origin** — it never exposes an inbound port):
+On the machine that runs your actual service (the **origin** — it never exposes an inbound port),
+start `gyre-origin` next to it. `--forward` is the service's own address, here a web server that
+listens only on this machine:
 ```bash
 ./target/release/gyre-origin \
   --rendezvous <relay-host>:9500 \
   --cookie "a-long-random-shared-secret" \
-  --reply "hello from the hidden origin" \
+  --forward 127.0.0.1:8080 \
   --key-dir /var/lib/gyre-origin
 # Park across several relays for flood-dilution: repeat --rendezvous host:port.
 # It prints one address per relay to give to clients:
@@ -138,24 +145,43 @@ On the machine that runs your actual service (the **origin** — it never expose
 
 `<relay-host>` is an IP address. The client and the origin must write it the same way.
 
+Give clients that address and the **same cookie**, by a channel the relay does not control. On
+the client's machine:
+```bash
+./target/release/gyre-reach \
+  --rendezvous <relay-host>:9500/<fingerprint> \
+  --cookie "a-long-random-shared-secret" \
+  --listen 127.0.0.1:8000
+```
+
+Now `http://127.0.0.1:8000` on the client's machine is the web server on the origin's machine.
+Any TCP service works the same way, such as SSH or a database. To check only that the origin can
+be reached, use `--message ping` instead of `--listen`.
+
+Three things to know first:
+
+- **Your service sees every client as coming from the origin's own machine.** If it trusts local
+  connections, for example with an admin page that needs no password from `127.0.0.1`, it will
+  trust everyone who has the cookie. Turn that off, or do not forward to it.
+- **Any program on the client's machine can use the `--listen` address**, without knowing the
+  cookie. Keep it on `127.0.0.1`. On any other address, other machines may be able to use it too,
+  and the client prints a warning.
+- **Long connections are cut** at the relay's `--splice-timeout-secs` (section 4). Programs see a
+  reset, never a normal end, so half a download does not look complete.
+
+The origin serves up to 64 clients at once on each relay (`--max-connections`). Further clients
+wait at the relay until one leaves or they give up.
+
 On first run the origin makes a private key for each relay in `--key-dir` (default:
 `gyre-origin-keys` in the current directory) and reuses it after a restart. **Back this
 directory up and keep it private.** If a key is lost, the origin gets a new fingerprint and
 every client needs the new address. The files are readable only by their owner on Linux and
 macOS; on Windows they get the permissions of the folder, so choose a private one.
 
-Give clients that address and the **same cookie**, by a channel the relay does not control:
-```bash
-./target/release/gyre-reach \
-  --rendezvous <relay-host>:9500/<fingerprint> \
-  --cookie "a-long-random-shared-secret" \
-  --message "ping"
-```
-
-Messages are encrypted from the client to the origin with TLS 1.3, so the relay cannot read
-them. The client refuses to start without a fingerprint, because without one the relay could
-pose as the origin. Update the client and the origin together: older versions cannot talk to
-newer ones.
+Traffic is encrypted from the client to the origin with TLS 1.3, so the relay cannot read
+it. The client refuses to start without a fingerprint, because without one the relay could
+pose as the origin. **Update the relay, the origin and the clients together**: older versions
+cannot talk to newer ones.
 
 Verify the gate refuses a flood (no proof-of-work):
 ```bash
@@ -194,7 +220,8 @@ a clear, written stance *before* you invite others:
 
 - [ ] `curl -6 -s https://ifconfig.co` (or your public IPv4/tunnel) confirms the host is reachable.
 - [ ] Relay starts; banner shows the algorithm + `capacity`.
-- [ ] `gyre-origin` parks (relay heartbeat shows parked ≥ 1).
-- [ ] `gyre-reach` with the cookie gets the reply **across the public internet** (not localhost).
+- [ ] `gyre-origin` parks (relay heartbeat shows parked ≥ 1; normally 4 for each origin).
+- [ ] `gyre-reach --message ping` gets an answer **across the public internet** (not localhost).
+- [ ] With `--listen`, your service opens in its usual program through the local address.
 - [ ] `gyre-reach --flood 50` is fully refused and parked stays bounded.
 - [ ] (If used) `--pow equix` refuses to start on a non-`--features equix` build.
