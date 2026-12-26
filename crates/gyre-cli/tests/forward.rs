@@ -40,7 +40,13 @@ impl Service {
                 count.fetch_add(1, Ordering::SeqCst);
                 connection.set_read_timeout(Some(PATIENCE)).unwrap();
                 let handle = handle.clone();
-                thread::spawn(move || handle(connection));
+                let end = connection.try_clone().unwrap();
+                thread::spawn(move || {
+                    handle(connection);
+                    // Dropping it is not enough on Windows: a program that another test starts
+                    // meanwhile inherits the socket and keeps it open, and resets it when killed.
+                    let _ = end.shutdown(Shutdown::Write);
+                });
             }
         });
         Self { addr, connections }
