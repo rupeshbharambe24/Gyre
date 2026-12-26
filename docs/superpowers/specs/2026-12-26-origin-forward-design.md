@@ -35,8 +35,11 @@ Two things that a test reply never exposed:
   so it learns nothing new.
 - Several peers of one side may wait under one ID. The longest-waiting one is met first. All
   of them count towards the relay's existing capacity limit.
-- A waiting peer that has already hung up is skipped. Without this, a restarted origin would
-  leave dead connections for clients to find.
+- The relay sends one byte to both when it joins them. Until then they send nothing, so the relay
+  can see when a waiting peer has hung up, and skips it. Without this, an origin that returns
+  after an outage would first have to work through every client that had given up.
+- That byte also tells the origin when somebody is there, so a stranger who says nothing can be
+  dropped after 10 seconds rather than 2 minutes.
 - The origin keeps up to 4 connections waiting on each relay, and replaces each one as soon as
   a client arrives. `--max-connections` (default 64) limits how many it serves at once on each
   relay; further clients wait at the relay.
@@ -75,14 +78,16 @@ not a loopback address, because anyone who can reach it uses the client's cookie
 - **The service sees every client as coming from the origin's machine.** Anything that trusts
   local connections will trust everyone who has the cookie.
 - **TCP only.** Each new connection costs one puzzle and a few extra round trips.
-- Someone who learns the relay ID can still get in the way, by waiting there as a silent client
-  or a false origin. Occupying the origin's waiting connections now takes 4 puzzles rather than 1.
+- Someone who learns the relay ID can still get in the way, as a silent client or a false origin.
+  Holding all of the origin's places takes about 6 puzzles a second. It used to take one puzzle
+  every 2 minutes.
 - Relays must be updated too: an old relay refuses peers that state their side.
 
 ## Approaches considered
 
 - **State the side to the relay (chosen).** Clients can never be joined to each other, and
-  waiting clients form a queue. Changes the relay's wire format by one value.
+  waiting clients form a queue. Changes the relay's wire format by one value and one byte, and
+  costs clients up to one more round trip to the relay.
 - **Let clients retry.** No relay change. But when many arrive together most of them fail each
   round, and every retry costs a puzzle and raises the relay's difficulty for everyone.
 - **One tunnel per client, shared by all its connections.** Fewer puzzles and faster
@@ -103,6 +108,22 @@ Each must fail when its protection is removed.
 7. A client that fails its proof never causes a connection to the service.
 8. A stopped service is reported to the client, and works once it is back.
 9. Mismatched programs and contradictory flags give a clear error.
+
+## Changed after review
+
+An independent review (another AI, reading the code) found that clients which had given up still
+looked alive, because they had already started TLS. The byte that says "joined" was added for
+that. It also led to: refilling the waiting connections side by side, keepalive at the relay,
+pauses that grow when a relay refuses the origin, and a relay that survives accept errors.
+
+Known and left alone:
+
+- A client that has finished sending, whose service then neither answers nor closes, keeps its
+  place even if the relay cuts it. The same happens to a service that is reached directly.
+- A relay that lies about clients being there can make the origin solve puzzles without a pause.
+  A relay that is chosen by the operator gains nothing from it.
+- An origin that loses power, rather than stopping, leaves up to 4 dead connections at the relay
+  for up to 90 seconds. Clients that meet them wait in vain.
 
 ## Not included
 

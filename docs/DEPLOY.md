@@ -93,7 +93,8 @@ cargo build --release -p gyre-cli --features equix
 
 **Raise `--splice-timeout-secs` if your service needs long connections.** At the default, a
 download or an SSH session is cut after 5 minutes. A higher value lets each stranger who solves
-the puzzles hold two of the relay's sockets for longer.
+the puzzles hold two of the relay's sockets for longer. An idle connection to a machine that has
+disappeared is ended after about 4 minutes, whatever the limit is.
 
 The banner states the algorithm and the ceilings. `--pow equix` **refuses to start** unless the binary
 was built with `--features equix` (otherwise the gate would reject everyone — fail-closed by design).
@@ -118,6 +119,8 @@ ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 MemoryMax=512M
+# Each client that is being served uses two sockets, on top of those that wait.
+LimitNOFILE=65536
 
 [Install]
 WantedBy=multi-user.target
@@ -170,11 +173,13 @@ Three things to know first:
   reset, never a normal end, so half a download does not look complete.
 
 The origin serves up to 64 clients at once on each relay (`--max-connections`). Further clients
-wait at the relay until one leaves or they give up.
+wait at the relay until one leaves, or until they give up after `--attempt-timeout-secs`
+(default 8).
 
 On first run the origin makes a private key for each relay in `--key-dir` (default:
 `gyre-origin-keys` in the current directory) and reuses it after a restart. **Back this
-directory up and keep it private.** If a key is lost, the origin gets a new fingerprint and
+directory up and keep it private**, and never put it inside a folder that your service shows to
+clients. If a key is lost, the origin gets a new fingerprint and
 every client needs the new address. The files are readable only by their owner on Linux and
 macOS; on Windows they get the permissions of the folder, so choose a private one.
 

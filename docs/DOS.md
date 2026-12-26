@@ -107,6 +107,8 @@ guarded path.
 | Parked-stream **TTL reaper** (evict idle parks by age) | **BUILT** | `RelayConfig.parked_ttl`; background sweep at half-TTL; test `a_guarded_relay_reaps_a_parked_stream_that_is_never_met` |
 | Splice lifetime timeout | ✅ done | `RelayConfig.splice_timeout` caps a spliced pair's total lifetime (`--splice-timeout-secs`); a stuck splice can't hold the slot forever. It also cuts honest long connections, so raise it for those |
 | Clients joined only to origins | **BUILT** | Each peer states its `Side`; same sides wait in line instead of being joined to each other; test `clients_wait_in_line_and_never_meet_each_other` |
+| Peers that gave up waiting | **BUILT** | Skipped, and not counted when the relay is full. They stay silent until the relay says they are joined, so that it can tell; tests `a_peer_that_hung_up_while_waiting_is_skipped`, `peers_that_hung_up_do_not_fill_the_relay` |
+| Accept errors (too many open files, a peer that resets at once) | **BUILT** | The relay carries on. It used to stop, which cut every session; test `connections_reset_at_once_do_not_stop_the_relay` |
 | Kernel SYN cookies (half-open flood) | **NEVER** (host) | below `accept()`; OS config |
 | Volumetric SYN / link saturation | **NEVER** (D22) | scrubber territory |
 
@@ -186,9 +188,8 @@ PoW, quotas, a WAF), not the relay's. Gyre prices *admission*, the same scope as
   read, alter or impersonate, but can stand between clients and the origin. The ID crosses the
   network unencrypted, so anyone on the path can learn it. A pool helps, because clients use
   another relay.
-  - *As a silent client:* the origin keeps 4 connections waiting on each relay. Occupying all
-    of them costs 4 admission puzzles, and keeps other clients off **that relay** for up to
-    2 minutes, or 10 seconds once the attacker sends a byte.
+  - *As a client that says nothing:* it holds one of the origin's places on **that relay** (64 by
+    default) for 10 seconds. Holding all of them takes about 6 admission puzzles a second.
   - *As a false origin:* a client that is joined to one refuses its key and gives up on that
     relay. Each client turned away costs the attacker one puzzle.
 - **What the relay itself learns:** both IP addresses (the origin's too, since it dials in),

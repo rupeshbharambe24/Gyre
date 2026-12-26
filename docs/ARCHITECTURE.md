@@ -4,7 +4,7 @@
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
 ![Rust](https://img.shields.io/badge/rust-1.88%2B-orange.svg)
 ![crates](https://img.shields.io/badge/crates-15-informational.svg)
-![tests](https://img.shields.io/badge/tests-271%20green-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-299%20green-brightgreen.svg)
 ![status](https://img.shields.io/badge/status-experimental-red.svg)
 
 This document describes **how the code is organized** — the workspace, the crate
@@ -42,7 +42,7 @@ directions:
 - **Inbound rotor** — hides and gates a *system* (rendezvous origin-hiding,
   moving-target-defense ingress hopping, proof-of-work admission, capability tokens).
 
-The workspace is a Cargo workspace of **15 crates, 271 tests, all green** (edition
+The workspace is a Cargo workspace of **15 crates, 299 tests, all green** (edition
 2021, MSRV `rust-version = 1.88`, MIT). Crates fall into layers by role:
 
 | Layer | Crates | Tests |
@@ -51,11 +51,11 @@ The workspace is a Cargo workspace of **15 crates, 271 tests, all green** (editi
 | Transport (lib-only) | `gyre-net` | 27 |
 | Outbound demo & tests | `gyre-node` | 2 |
 | Measurement — the GATE | `gyre-adversary` | 4 |
-| Inbound rotor | `gyre-shield` | 73 |
+| Inbound rotor | `gyre-shield` | 85 |
 | Orthogonal hardening | `gyre-obfs`, `gyre-endpoint`, `gyre-directory`, `gyre-pir`, `gyre-stego` | 9 · 8 · 22 · 6 · 10 |
 | Crowd / incentive | `gyre-crowd` | 8 |
 | Simulation / measurement | `gyre-sim` | 23 |
-| Standalone binaries | `gyre-cli` | 56 |
+| Standalone binaries | `gyre-cli` | 72 |
 
 ### Dependency graph
 
@@ -176,8 +176,8 @@ computing `HMAC(key, window)`, pays admission (a PoW puzzle or an unlinkable cap
 token), and the relay splices opaque bytes between the two. Those bytes are TLS 1.3 that ends
 at the client and the origin, so the relay never sees plaintext.
 
-Each side tells the relay whether it is a client or an origin, and the relay joins only opposite
-sides. The origin keeps a few connections waiting, and serves every client that arrives over a
+Each side tells the relay whether it is a client or an origin. The relay joins only opposite
+sides, and tells both when it has; until then they send nothing. The origin keeps a few connections waiting, and serves every client that arrives over a
 connection of its own. Inside TLS the client asks for a connection, the origin opens one to its
 service, and both programs then copy bytes (`gyre_cli::tunnel`).
 
