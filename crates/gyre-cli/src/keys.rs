@@ -32,8 +32,8 @@ pub struct OriginKey {
 pub fn load_or_create(dir: &Path, cookie: &[u8], relay: &SocketAddr) -> Result<OriginKey, String> {
     let path = dir.join(file_name(cookie, relay));
     let (identity, created) = match fs::read_to_string(&path) {
-        Ok(pem) => {
-            let identity = Identity::from_pem(&pem).map_err(|e| {
+        Ok(saved) => {
+            let identity = parse(&saved).map_err(|e| {
                 format!(
                     "the key file {} is damaged ({e}). Restore it from a backup, or delete it \
                      to make a new key and give every client the new fingerprint",
@@ -44,7 +44,7 @@ pub fn load_or_create(dir: &Path, cookie: &[u8], relay: &SocketAddr) -> Result<O
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let identity = Identity::generate().map_err(|e| e.to_string())?;
-            save(dir, &path, identity.to_pem())
+            save(dir, &path, &format(&identity))
                 .map_err(|e| format!("cannot save the key file {}: {e}", path.display()))?;
             (identity, true)
         }
@@ -55,6 +55,30 @@ pub fn load_or_create(dir: &Path, cookie: &[u8], relay: &SocketAddr) -> Result<O
         path,
         created,
     })
+}
+
+/// The first line of a key file, before the fingerprint.
+const FINGERPRINT: &str = "fingerprint: ";
+
+/// The contents of a key file. The fingerprint comes first because the rest cannot vouch for
+/// itself: a certificate with a changed name or date is still readable and still fits its key,
+/// but has a fingerprint that no client knows.
+fn format(identity: &Identity) -> String {
+    let fingerprint = hex(&identity.fingerprint());
+    format!("{FINGERPRINT}{fingerprint}\n{}", identity.to_pem())
+}
+
+fn parse(saved: &str) -> Result<Identity, String> {
+    let recorded = saved
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix(FINGERPRINT))
+        .ok_or("the fingerprint on its first line is missing")?;
+    let identity = Identity::from_pem(saved).map_err(|e| e.to_string())?;
+    if hex(&identity.fingerprint()) != recorded {
+        return Err("the certificate does not match the fingerprint on its first line".into());
+    }
+    Ok(identity)
 }
 
 /// Readable enough to tell which relay a file is for, and different for each service.
@@ -72,10 +96,10 @@ fn file_name(cookie: &[u8], relay: &SocketAddr) -> String {
 }
 
 /// Write the file completely before giving it its name, so a crash cannot leave half a key.
-fn save(dir: &Path, path: &Path, pem: &str) -> std::io::Result<()> {
+fn save(dir: &Path, path: &Path, contents: &str) -> std::io::Result<()> {
     create_private_dir(dir)?;
     let partial = path.with_extension(format!("partial-{}", std::process::id()));
-    let result = write_private(&partial, pem).and_then(|()| fs::rename(&partial, path));
+    let result = write_private(&partial, contents).and_then(|()| fs::rename(&partial, path));
     if result.is_err() {
         let _ = fs::remove_file(&partial);
     }
@@ -158,6 +182,28 @@ mod tests {
             assert_eq!(fs::read_to_string(&path).unwrap(), damaged);
         }
         let _ = fs::remove_dir_all(dir);
+    }
+
+    /// Most of a certificate can be changed and still be readable, and the key would still fit
+    /// it. The fingerprint would change, though, and lock out every client.
+    #[test]
+    fn a_changed_character_is_noticed_wherever_it_is() {
+        let identity = Identity::generate().unwrap();
+        let whole = format(&identity);
+        let mut noticed = 0;
+        for (at, old) in whole.char_indices().filter(|(_, c)| c.is_alphanumeric()) {
+            let mut changed = whole.clone();
+            changed.replace_range(at..at + 1, if old == 'A' { "B" } else { "A" });
+            match parse(&changed) {
+                Err(_) => noticed += 1,
+                Ok(read) => assert_eq!(
+                    read.fingerprint(),
+                    identity.fingerprint(),
+                    "a change at {at} went unnoticed"
+                ),
+            }
+        }
+        assert!(noticed > 600, "{noticed}");
     }
 
     #[test]

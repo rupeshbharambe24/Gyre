@@ -32,9 +32,12 @@ cat <<'BANNER'
 BANNER
 printf '%s' "$Z"
 
-# Build quietly if the binaries are missing (keeps the recording focused on the demo).
-if [ ! -x "$BIN/gyre-rendezvous" ]; then
-  printf '%s  (building release binaries, one-time…)%s\n' "$D" "$Z"
+# Build quietly (keeps the recording focused on the demo). Always, because programs left over
+# from an older version do not work with this script; it takes a moment when nothing changed.
+[ -x "$BIN/gyre-rendezvous" ] || printf '%s  (building release binaries, one-time…)%s\n' "$D" "$Z"
+if [ "$POW" = equix ]; then
+  cargo build --release -p gyre-cli --features equix >/dev/null 2>&1
+else
   cargo build --release -p gyre-cli >/dev/null 2>&1
 fi
 
@@ -54,9 +57,14 @@ printf '   %snothing to find, nothing to flood directly%s\n' "$D" "$Z"
 "$BIN/gyre-origin" --rendezvous "127.0.0.1:$PORT" --cookie "$COOKIE" --reply "hidden origin" \
   --key-dir "$LOGS/keys" > "$LOGS/origin.log" 2>&1 &
 ORIGIN_PID=$!
-sleep 1
-# The address clients need: the relay, then the fingerprint of the origin's key.
-ADDRESS="$(sed -n 's/.*clients use: --rendezvous //p' "$LOGS/origin.log")"
+# Wait for the origin to print the address clients need: the relay, then the fingerprint of the
+# origin's key.
+ADDRESS=""
+for _ in $(seq 1 60); do
+  ADDRESS="$(sed -n 's/.*clients use: --rendezvous //p' "$LOGS/origin.log")"
+  [ -n "$ADDRESS" ] && break
+  sleep 0.25
+done
 
 step "3/4  A legitimate client solves the puzzle and reaches the hidden origin"
 printf '   %s' "$G"

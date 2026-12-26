@@ -6,7 +6,9 @@
 use std::time::Duration;
 
 use gyre_cli::rendezvous_id_for;
-use gyre_cli::secure::{accept, connect, Error, HANDSHAKE_TIMEOUT};
+use gyre_cli::secure::{
+    accept, answer, connect, Error, EXCHANGE_TIMEOUT, HANDSHAKE_TIMEOUT, PARK_LIMIT,
+};
 use gyre_net::tls::{self, Acceptor, Identity};
 use gyre_net::{read_frame, write_frame};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -91,17 +93,51 @@ async fn a_proof_copied_from_another_connection_is_refused() {
 
 #[tokio::test]
 async fn the_client_sends_nothing_after_refusing_an_origin_with_the_wrong_key() {
-    // The impostor knows the cookie but not the origin's key.
-    let (c, s) = pair().await;
     let (_, real) = origin();
     let (impostor, _) = origin();
-    let served = tokio::spawn(async move { accept(s, &impostor, COOKIE).await.map(|_| ()) });
+    let (c, middle) = tokio::io::duplex(1 << 16);
+    let (to_impostor, s) = tokio::io::duplex(1 << 16);
+
+    // Record what the client sends on its way to the impostor.
+    let recorded = tokio::spawn(async move {
+        let (mut from_client, mut to_client) = tokio::io::split(middle);
+        let (mut from_impostor, mut to_impostor) = tokio::io::split(to_impostor);
+        let mut sent = Vec::new();
+        let up = async {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = from_client.read(&mut buf).await {
+                if n == 0 {
+                    break;
+                }
+                sent.extend_from_slice(&buf[..n]);
+                let _ = to_impostor.write_all(&buf[..n]).await;
+            }
+            let _ = to_impostor.shutdown().await;
+        };
+        let down = tokio::io::copy(&mut from_impostor, &mut to_client);
+        let _ = tokio::join!(up, down);
+        sent
+    });
+    let served = tokio::spawn(async move { impostor.accept(s).await.map(|_| ()) });
 
     let result = connect(c, COOKIE, real).await.map(|_| ());
     assert!(matches!(result, Err(Error::Net(_))), "got {result:?}");
-    // The client hangs up during the handshake, so the impostor never gets as far as a proof.
-    let result = served.await.unwrap();
-    assert!(matches!(result, Err(Error::Net(_))), "got {result:?}");
+    assert!(served.await.unwrap().is_err());
+
+    // Split the recording into TLS records: type, version (2), length (2), contents.
+    let sent = recorded.await.unwrap();
+    let mut encrypted = Vec::new();
+    let mut rest = sent.as_slice();
+    while let [kind, _, _, hi, lo, tail @ ..] = rest {
+        let length = usize::from(u16::from_be_bytes([*hi, *lo]));
+        if *kind == 0x17 {
+            encrypted.push(length);
+        }
+        rest = &tail[length..];
+    }
+    // One encrypted alert (2 bytes, plus a type byte and a 16-byte tag) and nothing else. The
+    // proof alone would be longer.
+    assert_eq!(encrypted, [2 + 1 + 16]);
 }
 
 #[tokio::test]
@@ -132,16 +168,49 @@ async fn a_peer_that_stalls_is_dropped_after_ten_seconds() {
     assert_eq!(started.elapsed().as_secs(), 10);
 }
 
+// A parked connection and one joined to a peer that says nothing look the same from here, so
+// the origin has to give up on both in the end.
 #[tokio::test(start_paused = true)]
-async fn waiting_for_the_first_byte_is_not_limited() {
-    // An origin parks until a client turns up, however long that takes.
-    let (c, s) = pair().await;
+async fn a_silent_connection_is_given_up_after_two_minutes() {
+    let (_c, s) = pair().await;
     let (acceptor, _) = origin();
-    let waiting = tokio::spawn(async move { accept(s, &acceptor, COOKIE).await.map(|_| ()) });
-    tokio::time::sleep(Duration::from_secs(3600)).await;
-    assert!(!waiting.is_finished());
-    drop(c);
-    assert!(waiting.await.unwrap().is_ok());
+    let started = tokio::time::Instant::now();
+    let result = accept(s, &acceptor, COOKIE).await.map(|_| ());
+    assert!(matches!(result, Err(Error::Silent)), "got {result:?}");
+    assert_eq!(started.elapsed(), PARK_LIMIT);
+    assert_eq!(PARK_LIMIT, Duration::from_secs(120));
+}
+
+#[tokio::test]
+async fn an_origin_answers_one_request() {
+    let (c, s) = pair().await;
+    let (acceptor, pinned) = origin();
+    let served = tokio::spawn(async move {
+        answer(s, &acceptor, COOKIE, |request| {
+            [b"re: ".as_slice(), request].concat()
+        })
+        .await
+    });
+    let mut stream = connect(c, COOKIE, pinned).await.unwrap();
+    write_frame(&mut stream, b"question").await.unwrap();
+    let reply = read_frame(&mut stream).await.unwrap().unwrap();
+    assert_eq!(reply, b"re: question");
+    assert_eq!(served.await.unwrap().unwrap(), Some(8));
+}
+
+#[tokio::test]
+async fn a_client_that_stalls_after_its_proof_is_dropped() {
+    let (c, s) = pair().await;
+    let (acceptor, pinned) = origin();
+    let served = tokio::spawn(async move { answer(s, &acceptor, COOKIE, |r| r.to_vec()).await });
+    let _client = connect(c, COOKIE, pinned).await.unwrap();
+    // Let the origin check the proof and start waiting for the request, then move the clock.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!served.is_finished());
+    tokio::time::pause();
+    tokio::time::advance(EXCHANGE_TIMEOUT + Duration::from_secs(1)).await;
+    let result = served.await.unwrap();
+    assert!(matches!(result, Err(Error::TimedOut)), "got {result:?}");
 }
 
 #[tokio::test]

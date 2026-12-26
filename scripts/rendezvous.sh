@@ -43,10 +43,15 @@ echo "2. starting the origin (dials OUT, parks, publishes no inbound address)"
 "$BIN/gyre-origin" --rendezvous "127.0.0.1:$PORT" --cookie "$COOKIE" --reply "origin" \
   --key-dir "$LOGS/keys" > "$LOGS/origin.log" 2>&1 &
 ORIGIN_PID=$!
-sleep 1
+# Wait for the origin to print the address clients need: the relay, then the fingerprint of the
+# origin's key.
+ADDRESS=""
+for _ in $(seq 1 60); do
+  ADDRESS="$(sed -n 's/.*clients use: --rendezvous //p' "$LOGS/origin.log")"
+  [ -n "$ADDRESS" ] && break
+  sleep 0.25
+done
 sed 's/^/   [origin] /' "$LOGS/origin.log"
-# The address clients need: the relay, then the fingerprint of the origin's key.
-ADDRESS="$(sed -n 's/.*clients use: --rendezvous //p' "$LOGS/origin.log")"
 
 echo
 echo "3a. a legitimate client solves the puzzle and reaches the origin:"

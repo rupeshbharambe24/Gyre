@@ -35,8 +35,9 @@ The project does not condone these uses and will not knowingly assist them.
 
 Be clear-eyed about the trust model before you run a relay:
 
-- **A rendezvous relay forwards opaque bytes.** By design it does not learn either endpoint's identity
-  and cannot read the spliced content. This is the same property that makes Tor relays useful *and* the
+- **A rendezvous relay forwards opaque bytes.** With Gyre's own client and origin, which encrypt
+  between themselves, it cannot read the spliced content. It does see both IP addresses, when they
+  connect and how much they send, so an operator may be asked for that. This is the same property that makes Tor relays useful *and* the
   same reason operators cannot content-filter traffic they carry.
 - **What an operator *can* do:** choose whether to run infrastructure at all; set admission difficulty
   and the bounds (`capacity`, timeouts, rate pricing); refuse or stop serving; keep an abuse contact and

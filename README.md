@@ -6,7 +6,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Rust: 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange.svg)
 ![Crates: 15](https://img.shields.io/badge/crates-15-informational.svg)
-![Tests: 225 passing](https://img.shields.io/badge/tests-225%20passing-brightgreen.svg)
+![Tests: 271 passing](https://img.shields.io/badge/tests-271%20passing-brightgreen.svg)
 ![Status: experimental](https://img.shields.io/badge/status-experimental-red.svg)
 
 Gyre is a single relay fabric that spins two ways at once: an **outbound
@@ -278,14 +278,14 @@ cargo run -p gyre-stego       # LSB steganography (situational)
 
 ## Crate map
 
-Fifteen crates, 225 tests passing, all green.
+Fifteen crates, 271 tests passing, all green.
 
 | Crate | Purpose | Tests |
 |---|---|:--:|
 | `gyre-common` | Shared constants & types (`FlowClass`, `DEFAULT_HOPS = 3`) | 3 |
 | `gyre-sphinx` | Typed wrapper over the `sphinx-packet` mix-packet format | 11 |
 | `gyre-fec` | Reed–Solomon erasure coding: fragment a message, reassemble any `m` | 9 |
-| `gyre-net` | Async transport (TCP + QUIC), directory, relay server, mixing, cover traffic | 18 |
+| `gyre-net` | Async transport (TCP + QUIC), directory, relay server, mixing, cover traffic | 27 |
 | `gyre-node` | Demo binary: spin up a testnet + integration tests (lanes, multipath) | 2 |
 | `gyre-adversary` | **The GATE:** partial-observer timing-correlation harness + verdict | 4 |
 | `gyre-shield` | Inbound rotor: MTD hopping, PoW admission, rendezvous, capability tokens | 73 |
@@ -296,11 +296,12 @@ Fifteen crates, 225 tests passing, all green.
 | `gyre-stego` | Deniability: LSB steganography (situational; honest limits) | 10 |
 | `gyre-crowd` | P4: k-anonymity admission governor + staking Sybil-pricing model | 8 |
 | `gyre-sim` | Simulation harness: real code over a modelled network + an **optimal** correlation attacker | 23 |
-| `gyre-cli` | Standalone `gyre-relay` / `gyre-client` / `gyre-sink` binaries — real processes on real sockets | 19 |
-| **Total** | | **225** |
+| `gyre-cli` | Standalone `gyre-relay` / `gyre-client` / `gyre-sink` binaries — real processes on real sockets | 56 |
+| **Total** | | **271** |
 
-> Counts cover unit, integration and property tests on a default build: **225 passing,
-> 0 failed**, verified 2026-12-24. Reproduce with `cargo test --workspace`. The opt-in
+> Counts cover unit, integration and property tests on a default build: **271 passing,
+> 0 failed**, verified 2026-12-26 on Linux. Reproduce with `cargo test --workspace`.
+> Windows runs one fewer: a check of file permissions is Unix-only. The opt-in
 > `equix` feature adds three more.
 
 ---
@@ -401,7 +402,8 @@ bearing on anonymity properties.
 ### Inbound rotor
 - [x] **MTD address hopping** via `HMAC(key, window)` (**D22**).
 - [x] **Proof-of-work admission** (load-scaled difficulty, one-hash verify).
-- [x] **Rendezvous origin-hiding** (origin dials out; relay learns nothing).
+- [x] **Rendezvous origin-hiding** (origin dials out; the relay joins it to clients
+  without a public address, and cannot read what they say).
 - [x] **Unlinkable VOPRF capability tokens** (RFC 9497 shape; unaudited prototype).
 
 ### P3 — six orthogonal hardening additions (add by threat, not by default)

@@ -118,12 +118,22 @@ struct Origin {
     child: Child,
     /// What the origin tells its operator to give to clients.
     address: String,
+    /// The same, for every relay it parks on.
+    addresses: Vec<String>,
 }
 
 impl Origin {
     fn start(relay: &Relay, key_dir: &std::path::Path, extra: &[&str]) -> Self {
+        Self::start_on(&[relay], key_dir, extra)
+    }
+
+    fn start_on(relays: &[&Relay], key_dir: &std::path::Path, extra: &[&str]) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_gyre-origin"))
-            .args(["--rendezvous", &relay.addr.to_string()])
+            .args(
+                relays
+                    .iter()
+                    .flat_map(|relay| ["--rendezvous".to_string(), relay.addr.to_string()]),
+            )
             .args(["--cookie", COOKIE, "--reply", REPLY])
             .arg("--key-dir")
             .arg(key_dir)
@@ -136,6 +146,7 @@ impl Origin {
         let mut origin = Self {
             child,
             address: String::new(),
+            addresses: Vec::new(),
         };
         // Read on a thread, to the end: the origin must never block on a full pipe, and an
         // origin that prints no address must fail the test rather than hang it.
@@ -147,9 +158,13 @@ impl Origin {
                 }
             }
         });
-        origin.address = address
-            .recv_timeout(Duration::from_secs(20))
-            .expect("the origin prints the address to give to clients");
+        for _ in relays {
+            let printed = address
+                .recv_timeout(Duration::from_secs(20))
+                .expect("the origin prints the address to give to clients");
+            origin.addresses.push(printed);
+        }
+        origin.address = origin.addresses[0].clone();
         origin
     }
 }
@@ -340,6 +355,60 @@ fn an_old_client_does_not_stop_the_origin_serving_the_next_one() {
     });
 
     assert_answered(&reach(&origin.address, &[]));
+}
+
+/// Each relay has its own key, so each address works only with its own fingerprint.
+#[test]
+fn a_pool_uses_the_right_key_for_each_relay() {
+    let (a, b) = (Relay::start(), Relay::start());
+    let origin = Origin::start_on(&[&a, &b], &empty_dir("pool"), &[]);
+    let [on_a, on_b] = origin.addresses.as_slice() else {
+        panic!("{:?}", origin.addresses);
+    };
+    let (addr_a, key_a) = on_a.split_once('/').unwrap();
+    let (addr_b, key_b) = on_b.split_once('/').unwrap();
+    assert_eq!(
+        (addr_a, addr_b),
+        (&*a.addr.to_string(), &*b.addr.to_string())
+    );
+    assert_ne!(key_a, key_b, "relays could match the origin by its key");
+
+    assert_answered(&reach(on_a, &[]));
+    assert_answered(&reach(on_b, &[]));
+    assert_answered(&reach(on_a, &["--rendezvous", on_b]));
+
+    let swapped = reach(&format!("{addr_a}/{key_b}"), &[]);
+    assert!(!swapped.success);
+    assert!(swapped.stderr.contains("fingerprint"), "{}", swapped.stderr);
+}
+
+/// The cookie is what keeps strangers out, so a mistake must not turn it into a known value.
+#[test]
+fn a_missing_or_mistyped_cookie_is_refused() {
+    let relay = Relay::start();
+    let relay_addr = relay.addr.to_string();
+    let pinned = format!("{relay_addr}/{}", "ab".repeat(32));
+    for (mistake, named) in [
+        (vec![], "--cookie"),
+        (vec!["--cookie"], "--cookie"),
+        (vec!["--cookie", ""], "--cookie"),
+        (vec!["--cookie=secret"], "--cookie"),
+        // What `--cookie $UNSET --reply x` becomes in a shell.
+        (vec!["--cookie", "--reply", "x"], "--cookie"),
+        (vec!["--cookie", "secret", "--key-dir=keys"], "--key-dir"),
+    ] {
+        for (program, address) in [
+            (env!("CARGO_BIN_EXE_gyre-reach"), &pinned),
+            (env!("CARGO_BIN_EXE_gyre-origin"), &relay_addr),
+        ] {
+            let mut args = vec!["--rendezvous", address.as_str()];
+            args.extend(&mistake);
+            let finished = run(program, &args);
+            assert!(!finished.success, "{program} accepted {mistake:?}");
+            assert!(finished.stderr.contains(named), "{}", finished.stderr);
+        }
+    }
+    assert_eq!(relay.connections(), 0);
 }
 
 #[test]

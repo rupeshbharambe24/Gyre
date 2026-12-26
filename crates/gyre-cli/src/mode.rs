@@ -1,4 +1,5 @@
-//! How `gyre-reach` and `gyre-origin` protect their messages, chosen on the command line.
+//! How `gyre-reach` and `gyre-origin` protect their messages, and the cookie they share, read
+//! from the command line.
 //! Both programs use the same rule, so they cannot disagree about what a flag means.
 
 use crate::{flag, obfuscator};
@@ -25,7 +26,8 @@ const INSECURE: &str = "--insecure-no-tls";
 
 /// Read the mode from the command line. The older modes need `--insecure-no-tls`, so nobody
 /// turns encryption off by asking for a disguise.
-pub fn mode_from_args(args: &[String], cookie: &[u8]) -> Result<Mode, String> {
+pub fn mode_from_args(args: &[String]) -> Result<Mode, String> {
+    refuse_equals_form(args)?;
     let given = |name: &str| args.iter().any(|a| a == name);
 
     if !given(INSECURE) {
@@ -44,12 +46,57 @@ pub fn mode_from_args(args: &[String], cookie: &[u8]) -> Result<Mode, String> {
         return Err(format!("--auth and {INSECURE} contradict each other"));
     }
     let obfs = flag(args, "--obfs").unwrap_or_else(|| "identity".to_string());
-    obfuscator(&obfs, cookie)?;
+    obfuscator(&obfs, b"")?; // checks the name; the cookie does not matter here
     Ok(Mode::Insecure {
         obfs,
         forward_secret: given("--forward-secret"),
         context: flag(args, "--context").unwrap_or_else(|| "default".to_string()),
     })
+}
+
+/// Read the cookie, which is what keeps strangers from connecting as clients.
+///
+/// With TLS there is no default, because a default is public. The mistakes that would quietly
+/// produce a known cookie are refused: leaving it out, and an unset shell variable, which gives
+/// either an empty value or the next flag.
+pub fn cookie_from_args(args: &[String], mode: &Mode) -> Result<String, String> {
+    match (flag(args, "--cookie"), mode) {
+        (Some(cookie), _) if !cookie.is_empty() && !cookie.starts_with("--") => Ok(cookie),
+        (None, Mode::Insecure { .. }) => Ok("gyre-service".to_string()),
+        (None, Mode::Tls) => Err(
+            "--cookie is required: a long random secret that the client and the origin share"
+                .to_string(),
+        ),
+        (Some(cookie), _) => Err(format!(
+            "--cookie {cookie:?} is not usable. Is the variable it comes from set?"
+        )),
+    }
+}
+
+/// Options are written `--name value`. The `--name=value` form would be ignored, which for
+/// some of these is dangerous, so it is refused.
+fn refuse_equals_form(args: &[String]) -> Result<(), String> {
+    const TAKES_VALUE: [&str; 9] = [
+        "--rendezvous",
+        "--cookie",
+        "--key-dir",
+        "--reply",
+        "--message",
+        "--obfs",
+        "--context",
+        "--flood",
+        "--attempt-timeout-secs",
+    ];
+    for arg in args {
+        if let Some((name, _)) = arg.split_once('=') {
+            if TAKES_VALUE.contains(&name) {
+                return Err(format!(
+                    "write {name} with a space before its value, not '='"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -58,7 +105,33 @@ mod tests {
 
     fn mode(args: &[&str]) -> Result<Mode, String> {
         let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-        mode_from_args(&args, b"cookie")
+        mode_from_args(&args)
+    }
+
+    fn cookie(args: &[&str], mode: &Mode) -> Result<String, String> {
+        let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        cookie_from_args(&args, mode)
+    }
+
+    #[test]
+    fn a_cookie_is_required_with_tls_and_never_guessed() {
+        assert_eq!(cookie(&["--cookie", "x"], &Mode::Tls), Ok("x".into()));
+        for bad in [&[][..], &["--cookie", ""], &["--cookie", "--reply", "x"]] {
+            assert!(cookie(bad, &Mode::Tls).is_err(), "{bad:?}");
+        }
+        let demo = mode(&["--insecure-no-tls"]).unwrap();
+        assert_eq!(cookie(&[], &demo), Ok("gyre-service".into()));
+        assert!(cookie(&["--cookie", ""], &demo).is_err());
+    }
+
+    #[test]
+    fn the_equals_form_is_refused_only_for_our_own_options() {
+        assert!(mode(&["--cookie=x"]).unwrap_err().contains("--cookie"));
+        assert!(mode(&["--key-dir=x"]).unwrap_err().contains("--key-dir"));
+        assert_eq!(
+            mode(&["--message", "a=b", "--reply", "--x=y"]),
+            Ok(Mode::Tls)
+        );
     }
 
     #[test]

@@ -50,9 +50,14 @@ ORIGIN=$!
 
 cleanup() { kill "$RZV" "$ORIGIN" 2>/dev/null || true; rm -f "$ORIGIN_LOG"; }
 trap cleanup EXIT INT TERM
-sleep 1
-# The address clients need: the relay, then the fingerprint of the origin's key.
-ADDRESS="$(sed -n 's/.*clients use: --rendezvous //p' "$ORIGIN_LOG")"
+# Wait for the origin to print the address clients need: the relay, then the fingerprint of the
+# origin's key.
+ADDRESS=""
+for _ in $(seq 1 60); do
+  ADDRESS="$(sed -n 's/.*clients use: --rendezvous //p' "$ORIGIN_LOG")"
+  [ -n "$ADDRESS" ] && break
+  sleep 0.25
+done
 if [ -z "$ADDRESS" ]; then
   echo "  The hidden origin did not start — see the errors above."
   read -r -p "  Press Enter to close… " _ || true

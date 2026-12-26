@@ -144,8 +144,7 @@ async fn an_origin_with_the_wrong_key_is_refused() {
         acceptor.accept(link.origin)
     );
     let error = client
-        .err()
-        .expect("the impostor must be refused")
+        .expect_err("the impostor must be refused")
         .to_string();
     assert!(
         error.contains("fingerprint"),
@@ -190,8 +189,7 @@ async fn a_copied_certificate_without_its_key_is_refused() {
         acceptor.accept(link.origin)
     );
     let error = client
-        .err()
-        .expect("a certificate without its key must be refused")
+        .expect_err("a certificate without its key must be refused")
         .to_string();
     assert!(
         error.contains("signature") || error.contains("BadSignature"),

@@ -166,8 +166,9 @@ Verify the gate refuses a flood (no proof-of-work):
 ## 7 · Operational posture — the honest knobs
 
 - **The cookie is the clients' password.** Anyone who learns it can reach the origin. Use a long
-  random value, share it out-of-band, rotate it. The relay never receives it, but it can test
-  guesses offline, so a short one is not safe. Changing the cookie also changes the
+  random value (`openssl rand -hex 32`), share it out-of-band, rotate it. Both programs refuse to
+  start without one. The relay never receives it, but the
+  relay and anyone on the network path can test guesses offline, so a short one is not safe. Changing the cookie also changes the
   fingerprints, so give clients the new address too.
 - **The key directory is the origin's identity.** Whoever copies it can pose as the origin. They
   cannot decrypt traffic recorded earlier.

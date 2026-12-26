@@ -88,7 +88,9 @@ impl Identity {
     }
 
     /// Restore an identity saved with [`Identity::to_pem`]. Fails if either part is missing or
-    /// damaged, or if the key does not belong to the certificate.
+    /// unreadable, or if the key does not belong to the certificate. A certificate that was
+    /// changed but is still readable is accepted, **with a different fingerprint**, so keep the
+    /// fingerprint and compare it.
     pub fn from_pem(pem: &str) -> Result<Self> {
         let cert = CertificateDer::from_pem_slice(pem.as_bytes())
             .map_err(|e| Error::Tls(format!("reading the certificate: {e}")))?;

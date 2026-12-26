@@ -11,7 +11,7 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 ![Audit](https://img.shields.io/badge/audit-unaudited-red.svg)
 ![MSRV](https://img.shields.io/badge/MSRV-1.88-blue.svg)
 ![Crates](https://img.shields.io/badge/crates-15-informational.svg)
-![Tests](https://img.shields.io/badge/tests-225%20green-success.svg)
+![Tests](https://img.shields.io/badge/tests-271%20green-success.svg)
 [![CI](https://github.com/rupeshbharambe24/Gyre/actions/workflows/ci.yml/badge.svg)](https://github.com/rupeshbharambe24/Gyre/actions/workflows/ci.yml)
 
 > [!NOTE]

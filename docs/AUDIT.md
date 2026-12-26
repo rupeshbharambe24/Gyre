@@ -72,11 +72,12 @@ What an external reviewer needs to assess the cryptography in Gyre — which, as
 
 ## 1. Scope
 
-**In scope — Gyre's remaining cryptographic surface.** Note that none of it is a *protocol*
-any more; it is integration and policy around an upstream implementation.
+**In scope — Gyre's remaining cryptographic surface.** Almost all of it is
+integration and policy around upstream implementations. The exception is one small protocol
+step: how a client proves, inside TLS, that it knows the cookie.
 
-**Size, so you can decide whether to spend the time:** ~1,010 lines of implementation across
-the four files below, of which roughly 250 are cryptographically sensitive. The core is
+**Size, so you can decide whether to spend the time:** ~1,260 lines of implementation across
+the files below, of which roughly 250 are cryptographically sensitive. The core is
 about 60 lines: `blind()`, `unblind()`, `Issuer::verify`, `Issuer::redeem` in `token.rs`.
 
 | Component | File | What is Gyre's own |
@@ -455,7 +456,8 @@ more answerable:
    fails to verify tokens from the new epoch.
 4. **Q-D — Rotation policy.** What epoch length bounds the spent set without stranding
    honest clients mid-flight? Should tokens carry an explicit epoch identifier?
-5. **Q-E — The QUIC certificate verifier.** `gyre-net::quic` implements a custom
+5. **Q-E — The certificate verifier.** `gyre-net::tls`, used by QUIC and by the
+   client-to-origin tunnel, implements a custom
    `rustls::ServerCertVerifier` that pins a SHA-256 fingerprint and delegates signature
    checking. Custom verifiers are a classic source of silent authentication bypass — this
    one deserves a careful read.

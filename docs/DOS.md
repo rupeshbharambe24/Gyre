@@ -180,13 +180,16 @@ PoW, quotas, a WAF), not the relay's. Gyre prices *admission*, the same scope as
 - **BUILT — encrypted, authenticated meetings:** the relay matches on a one-way
   `HMAC(cookie, relay)` and never gets the cookie. The client and origin then run TLS 1.3
   through it: the client checks the origin's pinned key, and proves it knows the cookie with a
-  value tied to that connection. Someone who learns only the relay-visible ID can take a turn
-  and be refused, but cannot read, alter or impersonate. That turn costs them the admission
-  puzzle and holds the origin on that relay for at most 10 seconds. A leaked cookie lets a
-  thief in as a client, so rotate it.
+  value tied to that connection. A leaked cookie lets a thief in as a client, so rotate it.
+- **Not solved — taking the origin's turn:** someone who learns only the relay-visible ID cannot
+  read, alter or impersonate, but can be joined to the origin and waste its time. The ID
+  crosses the network unencrypted, so anyone on the path can learn it. Each turn costs them one
+  admission puzzle and keeps other clients off **that relay** for up to 2 minutes if they stay
+  silent, or 10 seconds once they send a byte. A pool helps: clients use another relay.
 - **What the relay itself learns:** both IP addresses (the origin's too, since it dials in),
-  timing, sizes, and the per-relay ID. It can drop or delay connections. A relay that guesses
-  a weak cookie can connect as a client, so use a long random one.
+  timing, sizes, and the per-relay ID. It can drop or delay connections. It can also test
+  guesses at the cookie offline, as can anyone on the path who sees the ID, and a right guess
+  lets them in as a client. Use a long random one.
 
 > **Quantified honestly:** origin-hiding takes the cost to hit the *origin* from ~free to
 > *impossible — no address exists*, and takes the cost to deny the *service* from flooding one

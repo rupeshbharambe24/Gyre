@@ -4,7 +4,7 @@
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
 ![Rust](https://img.shields.io/badge/rust-1.88%2B-orange.svg)
 ![crates](https://img.shields.io/badge/crates-15-informational.svg)
-![tests](https://img.shields.io/badge/tests-225%20green-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-271%20green-brightgreen.svg)
 ![status](https://img.shields.io/badge/status-experimental-red.svg)
 
 This document describes **how the code is organized** — the workspace, the crate
@@ -42,20 +42,20 @@ directions:
 - **Inbound rotor** — hides and gates a *system* (rendezvous origin-hiding,
   moving-target-defense ingress hopping, proof-of-work admission, capability tokens).
 
-The workspace is a Cargo workspace of **15 crates, 225 tests, all green** (edition
+The workspace is a Cargo workspace of **15 crates, 271 tests, all green** (edition
 2021, MSRV `rust-version = 1.88`, MIT). Crates fall into layers by role:
 
 | Layer | Crates | Tests |
 |---|---|---|
 | Foundational (lib-only) | `gyre-common`, `gyre-sphinx`, `gyre-fec` | 3 · 11 · 9 |
-| Transport (lib-only) | `gyre-net` | 18 |
+| Transport (lib-only) | `gyre-net` | 27 |
 | Outbound demo & tests | `gyre-node` | 2 |
 | Measurement — the GATE | `gyre-adversary` | 4 |
 | Inbound rotor | `gyre-shield` | 73 |
 | Orthogonal hardening | `gyre-obfs`, `gyre-endpoint`, `gyre-directory`, `gyre-pir`, `gyre-stego` | 9 · 8 · 22 · 6 · 10 |
 | Crowd / incentive | `gyre-crowd` | 8 |
 | Simulation / measurement | `gyre-sim` | 23 |
-| Standalone binaries | `gyre-cli` | 19 |
+| Standalone binaries | `gyre-cli` | 56 |
 
 ### Dependency graph
 

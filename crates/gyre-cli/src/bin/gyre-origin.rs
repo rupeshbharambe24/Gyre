@@ -31,12 +31,11 @@ use std::time::Duration;
 
 use gyre_cli::address::RelayAddress;
 use gyre_cli::keys::load_or_create;
-use gyre_cli::mode::{mode_from_args, Mode};
+use gyre_cli::mode::{cookie_from_args, mode_from_args, Mode};
 use gyre_cli::{flag, flags, obfuscator, rendezvous_id_for, secure, Session};
 use gyre_net::tls::Acceptor;
-use gyre_net::{read_frame, read_frame_obfuscated, write_frame, write_frame_obfuscated};
+use gyre_net::{read_frame_obfuscated, write_frame_obfuscated};
 use gyre_shield::rendezvous::dial_admitted;
-use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 
 struct OriginConfig {
@@ -67,9 +66,9 @@ async fn main() -> ExitCode {
 /// supervised park-loop per relay, so the origin stays reachable via the others when any one
 /// relay is flooded or down.
 fn start(args: &[String]) -> Result<Vec<tokio::task::JoinHandle<()>>, String> {
+    let mode = mode_from_args(args)?;
     let relays = relays_from_args(args)?;
-    let cookie = flag(args, "--cookie").unwrap_or_else(|| "gyre-service".to_string());
-    let mode = mode_from_args(args, cookie.as_bytes())?;
+    let cookie = cookie_from_args(args, &mode)?;
     let key_dir = PathBuf::from(flag(args, "--key-dir").unwrap_or("gyre-origin-keys".into()));
     if args.iter().any(|a| a == "--auth") {
         eprintln!("gyre-origin: note: --auth is no longer needed, it is always on");
@@ -168,7 +167,15 @@ async fn serve_relay(relay: SocketAddr, acceptor: Option<Acceptor>, cfg: Arc<Ori
         };
 
         let served = match &acceptor {
-            Some(acceptor) => serve_encrypted(stream, acceptor, &cfg).await,
+            Some(acceptor) => {
+                let reply = |request: &[u8]| reply_to(request, &cfg);
+                secure::answer(stream, acceptor, &cfg.cookie, reply)
+                    .await
+                    .map_err(|e| match e {
+                        secure::Error::Silent => format!("{e}; parking again"),
+                        _ => format!("rejected a peer: {e}"),
+                    })
+            }
             None => serve_insecure(stream, &cfg).await,
         };
         match served {
@@ -179,32 +186,6 @@ async fn serve_relay(relay: SocketAddr, acceptor: Option<Acceptor>, cfg: Arc<Ori
             Err(e) => eprintln!("gyre-origin [{relay}]: {e}"),
         }
     }
-}
-
-/// Serve one request over TLS. Returns the size of the request, or `None` if there was none.
-async fn serve_encrypted(
-    stream: TcpStream,
-    acceptor: &Acceptor,
-    cfg: &OriginConfig,
-) -> Result<Option<usize>, String> {
-    let Some(mut stream) = secure::accept(stream, acceptor, &cfg.cookie)
-        .await
-        .map_err(|e| format!("rejected a peer: {e}"))?
-    else {
-        return Ok(None);
-    };
-    let Some(request) = read_frame(&mut stream)
-        .await
-        .map_err(|e| format!("read error: {e}"))?
-    else {
-        return Ok(None);
-    };
-    write_frame(&mut stream, &reply_to(&request, cfg))
-        .await
-        .map_err(|e| format!("reply failed: {e}"))?;
-    // Say goodbye properly, so the client can tell the end from a cut connection.
-    let _ = stream.shutdown().await;
-    Ok(Some(request.len()))
 }
 
 /// Serve one request in one of the older demonstration modes.

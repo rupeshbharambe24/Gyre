@@ -19,7 +19,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use gyre_cli::address::RelayAddress;
-use gyre_cli::mode::{mode_from_args, Mode};
+use gyre_cli::mode::{cookie_from_args, mode_from_args, Mode};
 use gyre_cli::{
     flag, flag_or, flags, obfuscator, rendezvous_id_for, secure, visiting_order, Session,
 };
@@ -48,6 +48,7 @@ async fn main() -> ExitCode {
 }
 
 async fn run(args: &[String]) -> Result<ExitCode, String> {
+    let mode = mode_from_args(args)?;
     let given = flags(args, "--rendezvous");
     if given.is_empty() {
         return Err(
@@ -67,8 +68,7 @@ async fn run(args: &[String]) -> Result<ExitCode, String> {
         return Ok(flood_the_gate(relays[0].addr, flood).await);
     }
 
-    let cookie = flag(args, "--cookie").unwrap_or_else(|| "gyre-service".to_string());
-    let mode = mode_from_args(args, cookie.as_bytes())?;
+    let cookie = cookie_from_args(args, &mode)?;
     if mode == Mode::Tls {
         // Checked for every relay before dialing any, so that a pool never quietly shrinks.
         if let Some(relay) = relays.iter().find(|r| r.fingerprint.is_none()) {
