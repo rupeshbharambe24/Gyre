@@ -102,7 +102,7 @@ disappeared is ended after about 4 minutes, whatever the limit is.
 until a session ends. Each session uses two sockets and, while idle, about 20 KiB of the relay's
 memory. The operating system's buffers come on top, and grow when a session is busy. The process
 must be allowed to open at least 2 × `--max-splices` + `--capacity` + `--max-inflight` files, which
-is 3,328 with the defaults. Many Linux systems allow 1,024 unless told otherwise, as section 5 does.
+is 3,328 with the defaults. Many Linux systems allow only 1,024; section 5 shows how to raise that.
 
 The banner states the algorithm and the ceilings. `--pow equix` **refuses to start** unless the binary
 was built with `--features equix` (otherwise the gate would reject everyone — fail-closed by design).
