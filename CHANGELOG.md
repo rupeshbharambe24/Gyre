@@ -11,7 +11,7 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 ![Audit](https://img.shields.io/badge/audit-unaudited-red.svg)
 ![MSRV](https://img.shields.io/badge/MSRV-1.88-blue.svg)
 ![Crates](https://img.shields.io/badge/crates-15-informational.svg)
-![Tests](https://img.shields.io/badge/tests-299%20green-success.svg)
+![Tests](https://img.shields.io/badge/tests-306%20green-success.svg)
 [![CI](https://github.com/rupeshbharambe24/Gyre/actions/workflows/ci.yml/badge.svg)](https://github.com/rupeshbharambe24/Gyre/actions/workflows/ci.yml)
 
 > [!NOTE]
@@ -306,6 +306,15 @@ a matrix, not a stack — D10). Shipped in landing order 1, 2, 4, 6, 5; Addition
 
 ### Changed
 
+- **A relay carries a limited number of sessions at once:** 1,024 by default, set with
+  `gyre-rendezvous --max-splices`. There was no limit, so anyone who solved two cheap puzzles per
+  session could go on until the relay ran out of sockets or memory.
+  - At the limit, a client that could be joined is refused, and `gyre-reach` tries its next
+    relay. The origin's connection keeps its place, and waiting is still allowed.
+  - Puzzles get harder as sessions fill the relay, as they already did for waiting connections.
+  - The heartbeat line, the status page and `/stats.json` show how many sessions are open.
+  - *Ceiling:* this protects the relay and the sessions it already carries. It does not keep
+    places free for honest clients. See [`docs/DOS.md`](docs/DOS.md).
 - **The Shield carries real TCP services.** `gyre-origin --forward host:port` connects clients
   to a service on its side, and `gyre-reach --listen ip:port` accepts ordinary connections and
   carries each one there. Before, the origin could only answer with a test reply.

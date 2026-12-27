@@ -6,7 +6,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Rust: 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange.svg)
 ![Crates: 15](https://img.shields.io/badge/crates-15-informational.svg)
-![Tests: 299 passing](https://img.shields.io/badge/tests-299%20passing-brightgreen.svg)
+![Tests: 306 passing](https://img.shields.io/badge/tests-306%20passing-brightgreen.svg)
 ![Status: experimental](https://img.shields.io/badge/status-experimental-red.svg)
 
 Gyre is a single relay fabric that spins two ways at once: an **outbound
@@ -307,7 +307,7 @@ using this for something real, above all what your service will see.
 
 ## Crate map
 
-Fifteen crates, 299 tests passing, all green.
+Fifteen crates, 306 tests passing, all green.
 
 | Crate | Purpose | Tests |
 |---|---|:--:|
@@ -317,7 +317,7 @@ Fifteen crates, 299 tests passing, all green.
 | `gyre-net` | Async transport (TCP + QUIC), directory, relay server, mixing, cover traffic | 27 |
 | `gyre-node` | Demo binary: spin up a testnet + integration tests (lanes, multipath) | 2 |
 | `gyre-adversary` | **The GATE:** partial-observer timing-correlation harness + verdict | 4 |
-| `gyre-shield` | Inbound rotor: MTD hopping, PoW admission, rendezvous, capability tokens | 85 |
+| `gyre-shield` | Inbound rotor: MTD hopping, PoW admission, rendezvous, capability tokens | 90 |
 | `gyre-obfs` | Pluggable-transport framework + transports + an entropy meter | 9 |
 | `gyre-endpoint` | Endpoint hardening: forward-secret ratchet, personas, uniform fingerprint | 8 |
 | `gyre-directory` | Threshold-signed consensus, typed network params, equivocation detection | 22 |
@@ -325,10 +325,10 @@ Fifteen crates, 299 tests passing, all green.
 | `gyre-stego` | Deniability: LSB steganography (situational; honest limits) | 10 |
 | `gyre-crowd` | P4: k-anonymity admission governor + staking Sybil-pricing model | 8 |
 | `gyre-sim` | Simulation harness: real code over a modelled network + an **optimal** correlation attacker | 23 |
-| `gyre-cli` | Standalone `gyre-relay` / `gyre-client` / `gyre-sink` binaries — real processes on real sockets | 72 |
-| **Total** | | **299** |
+| `gyre-cli` | Standalone `gyre-relay` / `gyre-client` / `gyre-sink` binaries — real processes on real sockets | 74 |
+| **Total** | | **306** |
 
-> Counts cover unit, integration and property tests on a default build: **299 passing,
+> Counts cover unit, integration and property tests on a default build: **306 passing,
 > 0 failed**, verified 2026-12-26 on Linux. Reproduce with `cargo test --workspace`.
 > Windows runs one fewer: a check of file permissions is Unix-only. The opt-in
 > `equix` feature adds three more.

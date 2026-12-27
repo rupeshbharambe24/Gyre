@@ -112,6 +112,19 @@ impl<S> Waiting<S> {
         met
     }
 
+    /// Whether [`take`](Self::take) would find somebody.
+    pub(crate) fn has_someone_for(
+        &self,
+        cookie: &Cookie,
+        side: Side,
+        is_open: impl Fn(&S) -> bool,
+    ) -> bool {
+        self.by_cookie.get(cookie).is_some_and(|line| {
+            line.iter()
+                .any(|parked| side.meets(parked.side) && is_open(&parked.stream))
+        })
+    }
+
     /// Drop every connection that has waited for `limit` or longer, or is closed. Returns how
     /// many.
     pub(crate) fn sweep(&mut self, limit: Duration, is_open: impl Fn(&S) -> bool) -> usize {

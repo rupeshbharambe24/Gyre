@@ -81,7 +81,8 @@ struct Listening {
 impl Listening {
     fn start(origin: &Origin) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_gyre-reach"))
-            .args(["--rendezvous", &origin.address, "--cookie", COOKIE])
+            .args(origin.addresses.iter().flat_map(|a| ["--rendezvous", a]))
+            .args(["--cookie", COOKIE])
             .args(["--listen", "127.0.0.1:0", "--attempt-timeout-secs", "40"])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -394,6 +395,33 @@ fn an_origin_that_is_always_refused_says_so_and_slows_down() {
     );
     // Four at a time, after 0, 0.5, 1.5, 3.5 and 7.5 seconds.
     assert!((4..=20).contains(&attempts), "{attempts} attempts");
+}
+
+/// Each relay has room for one session, so the second connection has to use the other relay.
+#[test]
+fn a_client_passes_over_a_relay_that_is_full() {
+    let one_session = RelayConfig {
+        max_splices: 1,
+        // Puzzles are hard on a full relay, and slow in a debug build.
+        handshake_timeout: Duration::from_secs(120),
+        ..RelayConfig::default()
+    };
+    let relays = [Relay::with(one_session), Relay::with(one_session)];
+    let service = Service::start(echo);
+    let origin = Origin::start_on(
+        &[&relays[0], &relays[1]],
+        &empty_dir("full-relay"),
+        &["--forward", &service.addr.to_string()],
+    );
+    let client = Listening::start(&origin);
+    let mut first = client.connect();
+    assert_echoes(&mut first, b"one relay");
+    let mut second = client.connect();
+    assert_echoes(&mut second, b"the other");
+    assert_echoes(&mut first, b"still there");
+
+    assert_reset(&mut client.connect());
+    client.assert_complained_about("Is it full");
 }
 
 #[test]

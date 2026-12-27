@@ -70,6 +70,7 @@ cargo build --release -p gyre-cli --features equix
 ./target/release/gyre-rendezvous \
   --listen 0.0.0.0:9500 \
   --capacity 1024 \
+  --max-splices 1024 \
   --max-inflight 256 \
   --handshake-timeout-secs 10 \
   --ttl-secs 30 \
@@ -82,19 +83,26 @@ cargo build --release -p gyre-cli --features equix
 | Flag | What it bounds |
 |---|---|
 | `--listen` | Address to serve on; use `[::]:9500` for IPv6 |
-| `--capacity` | Maximum parked connections (also the load signal) |
+| `--capacity` | Maximum parked connections. The puzzle gets harder as this fills |
+| `--max-splices` | Maximum client connections carried at once (default 1024). The puzzle gets harder as this fills too |
 | `--max-inflight` | Concurrent admission handshakes |
 | `--handshake-timeout-secs` | Duration of one handshake (the slowloris bound) |
 | `--ttl-secs` | Challenge lifetime |
 | `--parked-ttl-secs` | How long a park may wait without meeting a peer |
 | `--max-cookie-len` | Cookie size, in bytes |
 | `--splice-timeout-secs` | Total time one client connection may last, busy or not (default 300) |
-| `--stats-secs` | Heartbeat interval: parked count + effort load |
+| `--stats-secs` | Heartbeat interval: parked count, open sessions and effort load |
 
 **Raise `--splice-timeout-secs` if your service needs long connections.** At the default, a
 download or an SSH session is cut after 5 minutes. A higher value lets each stranger who solves
 the puzzles hold two of the relay's sockets for longer. An idle connection to a machine that has
 disappeared is ended after about 4 minutes, whatever the limit is.
+
+**Set `--max-splices` to what the machine can carry.** At the limit, further clients are refused
+until a session ends. Each session uses two sockets and, while idle, about 20 KiB of the relay's
+memory. The operating system's buffers come on top, and grow when a session is busy. The process
+must be allowed to open at least 2 × `--max-splices` + `--capacity` + `--max-inflight` files, which
+is 3,328 with the defaults. Many Linux systems allow only 1,024; section 5 shows how to raise that.
 
 The banner states the algorithm and the ceilings. `--pow equix` **refuses to start** unless the binary
 was built with `--features equix` (otherwise the gate would reject everyone — fail-closed by design).
@@ -109,7 +117,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=/opt/gyre/gyre-rendezvous --listen [::]:9500 --capacity 1024 --max-inflight 256 --stats-secs 30
+ExecStart=/opt/gyre/gyre-rendezvous --listen [::]:9500 --capacity 1024 --max-splices 1024 --max-inflight 256 --stats-secs 30
 Restart=on-failure
 RestartSec=2
 # Hardening — the relay needs no special privileges and touches no disk.
@@ -119,7 +127,7 @@ ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 MemoryMax=512M
-# Each client that is being served uses two sockets, on top of those that wait.
+# At least 2 x --max-splices + --capacity + --max-inflight, or the relay runs out first.
 LimitNOFILE=65536
 
 [Install]

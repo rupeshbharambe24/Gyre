@@ -38,7 +38,8 @@ use gyre_cli::address::RelayAddress;
 use gyre_cli::keys::load_or_create;
 use gyre_cli::mode::{cookie_from_args, mode_from_args, Mode};
 use gyre_cli::{
-    flag, flag_with_value, flags, obfuscator, rendezvous_id_for, secure, tunnel, Session,
+    flag, flag_with_value, flags, limit_from_args, obfuscator, rendezvous_id_for, secure, tunnel,
+    Session,
 };
 use gyre_net::tls::Acceptor;
 use gyre_net::{read_frame_obfuscated, write_frame_obfuscated};
@@ -98,14 +99,7 @@ fn start(args: &[String]) -> Result<Vec<tokio::task::JoinHandle<()>>, String> {
     let relays = relays_from_args(args)?;
     let cookie = cookie_from_args(args, &mode)?;
     let service = service_from_args(args, &mode)?;
-    let max_connections = match flag_with_value(args, "--max-connections")? {
-        None => 64,
-        Some(n) => n
-            .parse()
-            .ok()
-            .filter(|&n| n > 0)
-            .ok_or_else(|| format!("--max-connections {n:?} is not a number above 0"))?,
-    };
+    let max_connections = limit_from_args(args, "--max-connections", 64)?;
     let key_dir = PathBuf::from(flag(args, "--key-dir").unwrap_or("gyre-origin-keys".into()));
     if args.iter().any(|a| a == "--auth") {
         eprintln!("gyre-origin: note: --auth is no longer needed, it is always on");

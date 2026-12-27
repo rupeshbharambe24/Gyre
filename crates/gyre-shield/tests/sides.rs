@@ -1,10 +1,11 @@
-//! Who the relay joins to whom. A client must only ever meet an origin, however many of
-//! either arrive at once.
+//! Who the relay joins to whom, and how many it carries at once. A client must only ever meet
+//! an origin, however many of either arrive.
 
 use std::net::SocketAddr;
 use std::time::Duration;
 
 use gyre_net::{read_frame, write_frame};
+use gyre_shield::admission::Challenge;
 use gyre_shield::rendezvous::{
     dial_admitted, dial_admitted_as, joined, RelayConfig, RendezvousRelay, Side,
 };
@@ -23,8 +24,12 @@ async fn relay(config: RelayConfig) -> (RendezvousRelay, SocketAddr) {
 
 /// Dial, and wait until the relay has parked the connection.
 async fn park(relay: &RendezvousRelay, addr: SocketAddr, side: Side) -> TcpStream {
+    park_under(ID, relay, addr, side).await
+}
+
+async fn park_under(id: &[u8], relay: &RendezvousRelay, addr: SocketAddr, side: Side) -> TcpStream {
     let before = relay.parked();
-    let stream = dial_admitted_as(addr, ID, side).await.unwrap();
+    let stream = dial_admitted_as(addr, id, side).await.unwrap();
     wait_for_parked(relay, before + 1).await;
     stream
 }
@@ -37,6 +42,33 @@ async fn wait_for_parked(relay: &RendezvousRelay, expected: usize) {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("expected {expected} parked, found {}", relay.parked());
+}
+
+async fn wait_for_sessions(relay: &RendezvousRelay, expected: usize) {
+    for _ in 0..500 {
+        if relay.spliced() == expected {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("expected {expected} sessions, found {}", relay.spliced());
+}
+
+/// A relay that carries at most `max_splices` sessions.
+fn carrying_at_most(max_splices: usize) -> RelayConfig {
+    RelayConfig {
+        max_splices,
+        // Puzzles are hard on a nearly full relay, and slow in a debug build.
+        handshake_timeout: Duration::from_secs(120),
+        ..RelayConfig::default()
+    }
+}
+
+/// The relay closes the connection instead of joining it.
+async fn assert_turned_away(stream: &mut TcpStream) {
+    let told = timeout(Duration::from_secs(5), joined(stream)).await;
+    let told = told.expect("it must be turned away, not left waiting");
+    assert!(!matches!(told, Ok(true)), "it was joined");
 }
 
 /// The relay says that somebody is there.
@@ -226,4 +258,109 @@ async fn a_session_that_ends_abruptly_is_not_counted_as_refused() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!((relay.stats().admitted, relay.stats().refused), (2, 0));
+}
+
+/// Whoever solves two puzzles can join itself to itself and send nothing. That must not use up
+/// the relay's sockets, whatever IDs are used.
+#[tokio::test]
+async fn a_flood_of_long_sessions_is_bounded() {
+    let (relay, addr) = relay(carrying_at_most(2)).await;
+    let ids = [b"one", b"two", b"three".as_slice()];
+    let mut held = Vec::new();
+    for id in ids {
+        held.push(park_under(id, &relay, addr, Side::Origin).await);
+    }
+    for id in &ids[..2] {
+        let mut client = dial_admitted_as(addr, id, Side::Client).await.unwrap();
+        assert_told(&mut client).await;
+        held.push(client);
+    }
+    let mut third = dial_admitted_as(addr, ids[2], Side::Client).await.unwrap();
+    assert_turned_away(&mut third).await;
+    assert_eq!((relay.spliced(), relay.stats().refused), (2, 1));
+}
+
+/// An origin must not have to come back because a client was turned away.
+#[tokio::test]
+async fn whoever_waits_keeps_their_place_while_the_relay_is_full() {
+    let (relay, addr) = relay(carrying_at_most(1)).await;
+    let mut origin_a = park(&relay, addr, Side::Origin).await;
+    let mut origin_b = park(&relay, addr, Side::Origin).await;
+    let mut first = dial_admitted_as(addr, ID, Side::Client).await.unwrap();
+    assert_joined(&mut first, &mut origin_a, b"from the first").await;
+
+    let mut second = dial_admitted_as(addr, ID, Side::Client).await.unwrap();
+    assert_turned_away(&mut second).await;
+    assert_eq!(relay.parked(), 1);
+
+    drop((first, origin_a));
+    wait_for_sessions(&relay, 0).await;
+    let mut third = dial_admitted_as(addr, ID, Side::Client).await.unwrap();
+    assert_joined(&mut third, &mut origin_b, b"from the third").await;
+}
+
+/// Waiting takes no session, so a full relay still allows it. Someone who hung up is nobody to
+/// meet.
+#[tokio::test]
+async fn a_full_relay_still_lets_peers_wait() {
+    let (relay, addr) = relay(carrying_at_most(1)).await;
+    let mut origin = park(&relay, addr, Side::Origin).await;
+    drop(park_under(b"other", &relay, addr, Side::Client).await);
+    let mut client = dial_admitted_as(addr, ID, Side::Client).await.unwrap();
+    assert_joined(&mut client, &mut origin, b"the only session").await;
+
+    let mut waiting = dial_admitted_as(addr, b"other", Side::Origin)
+        .await
+        .unwrap();
+    let early = timeout(Duration::from_millis(500), joined(&mut waiting)).await;
+    assert!(early.is_err(), "it was not left waiting: {early:?}");
+
+    drop((client, origin));
+    wait_for_sessions(&relay, 0).await;
+    let mut late = dial_admitted_as(addr, b"other", Side::Client)
+        .await
+        .unwrap();
+    assert_joined(&mut late, &mut waiting, b"at last").await;
+}
+
+#[tokio::test]
+async fn a_session_that_runs_out_of_time_makes_room() {
+    let (relay, addr) = relay(RelayConfig {
+        splice_timeout: Duration::from_millis(500),
+        ..carrying_at_most(1)
+    })
+    .await;
+    let _origin_a = park(&relay, addr, Side::Origin).await;
+    let mut origin_b = park(&relay, addr, Side::Origin).await;
+    let mut idle = dial_admitted_as(addr, ID, Side::Client).await.unwrap();
+    assert_told(&mut idle).await;
+
+    wait_for_sessions(&relay, 0).await;
+    let mut client = dial_admitted_as(addr, ID, Side::Client).await.unwrap();
+    assert_joined(&mut client, &mut origin_b, b"there is room").await;
+}
+
+/// Otherwise every place in the relay could be taken at the lowest price.
+#[tokio::test]
+async fn puzzles_get_harder_as_the_relay_fills_with_sessions() {
+    async fn asked(addr: SocketAddr) -> u32 {
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let challenge = read_frame(&mut stream).await.unwrap().unwrap();
+        Challenge::from_bytes(&challenge.try_into().unwrap()).difficulty_bits()
+    }
+    let (relay, addr) = relay(carrying_at_most(2)).await;
+    let _origins = [
+        park(&relay, addr, Side::Origin).await,
+        park(&relay, addr, Side::Origin).await,
+    ];
+    let mut sessions = Vec::new();
+    let mut prices = vec![asked(addr).await];
+    for _ in 0..2 {
+        let mut client = dial_admitted_as(addr, ID, Side::Client).await.unwrap();
+        assert_told(&mut client).await;
+        sessions.push(client);
+        prices.push(asked(addr).await);
+    }
+    // Half full, then full. A full relay stays below the hardest puzzle, which is 20.
+    assert_eq!(prices, [8, 14, 17]);
 }

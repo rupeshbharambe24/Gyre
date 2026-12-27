@@ -24,10 +24,10 @@
 //! single-use** proof-of-work whose difficulty rises with how full the relay is. The relay
 //! verifies each admission in one HMAC plus one hash; the attacker pays the whole cost.
 //!
-//! The parking map is also **bounded** to a capacity, and that same capacity is the load
-//! signal: `load = parked / capacity`. So a flood that fills the relay drives the puzzle to
-//! its maximum difficulty and then is refused outright — while a legitimate client at low
-//! load pays the ~256-hash floor, which is microseconds.
+//! The parking map is also **bounded** to a capacity, and so is the number of spliced sessions.
+//! How full the fuller of the two is sets the load. So a flood that fills the relay makes the
+//! puzzle about 500 times harder and then is refused outright — while a legitimate client at
+//! low load pays the ~256-hash floor, which is microseconds.
 //!
 //! ## Honest ceilings
 //!
@@ -43,6 +43,9 @@
 //! - Parked streams are bounded both by count (`capacity`) and by age: a background reaper
 //!   evicts any stream that has waited longer than `parked_ttl` without a peer, so a patient
 //!   attacker cannot hold the map full with admitted-but-idle parks.
+//! - Sessions are bounded by count (`max_splices`) and by age (`splice_timeout`). That protects
+//!   the relay and the sessions it already carries, not its availability: whoever pays for
+//!   every place keeps new clients out until those sessions end.
 
 use std::future::Future;
 use std::mem::MaybeUninit;
@@ -115,6 +118,9 @@ pub enum Error {
     /// The relay is already holding `capacity` parked connections.
     #[error("relay at capacity")]
     AtCapacity,
+    /// Somebody was there to meet, but the relay is already carrying `max_splices` sessions.
+    #[error("relay is carrying as many sessions as it can")]
+    TooManySplices,
     /// The relay is already processing `max_inflight` admission handshakes.
     #[error("too many in-flight handshakes")]
     TooManyInflight,
@@ -135,8 +141,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// Configuration for an admission-gated relay.
 #[derive(Clone, Copy, Debug)]
 pub struct RelayConfig {
-    /// Maximum number of simultaneously parked connections. Bounds memory, and is the
-    /// denominator of the load signal that scales puzzle difficulty.
+    /// Maximum number of simultaneously parked connections. Bounds memory. The fuller this or
+    /// `max_splices` is, the harder the puzzle.
     pub capacity: usize,
     /// How long an issued admission challenge stays valid.
     pub ttl: Duration,
@@ -169,9 +175,13 @@ pub struct RelayConfig {
     /// is bounded by *neither* `capacity` nor `parked_ttl` (the map entry is gone), so without
     /// this an attacker could pay the floor PoW twice, splice a pair to itself, send nothing,
     /// and hold both sockets forever. This is a **total** cap, not an idle timer, so set it
-    /// above a legitimate session's expected duration. A concurrent-splice count cap would be
-    /// a further hardening.
+    /// above a legitimate session's expected duration.
     pub splice_timeout: Duration,
+    /// The maximum number of spliced sessions at once. Each holds two sockets and some memory.
+    /// `splice_timeout` bounds how *long* a session lasts; this bounds how *many* there are.
+    /// When it is reached, a peer that could be joined is refused, and the one it would have met
+    /// goes on waiting.
+    pub max_splices: usize,
 }
 
 /// A rendezvous relay: splices two connections that present the same cookie.
@@ -185,6 +195,8 @@ pub struct RendezvousRelay {
     gate: Option<Arc<Mutex<Admission>>>,
     /// Bounds the number of admission handshakes in progress. `None` on an unguarded relay.
     inflight: Option<Arc<Semaphore>>,
+    /// One permit for each session that may still be joined.
+    splices: Arc<Semaphore>,
     /// Verifies capability tokens for the skip-PoW fast path. `None` means tokens are not
     /// accepted and every client must solve the puzzle.
     verifier: Option<Arc<Mutex<Issuer>>>,
@@ -216,6 +228,10 @@ pub struct RelayStats {
     pub admitted: u64,
     /// Cumulative refusals/failures.
     pub refused: u64,
+    /// Maximum simultaneous spliced sessions.
+    pub max_splices: usize,
+    /// Sessions being carried now.
+    pub spliced: usize,
     /// Current rate-aware effort load in `[0, 1]`.
     pub effort_load: f64,
     /// Seconds since the relay started.
@@ -228,6 +244,7 @@ impl Default for RendezvousRelay {
             waiting: Arc::default(),
             gate: None,
             inflight: None,
+            splices: Arc::new(Semaphore::new(permits(usize::MAX))),
             verifier: None,
             effort: None,
             admitted: Arc::new(AtomicU64::new(0)),
@@ -276,6 +293,7 @@ impl RendezvousRelay {
                 config.ttl, algorithm,
             )))),
             inflight: Some(Arc::new(Semaphore::new(config.max_inflight))),
+            splices: Arc::new(Semaphore::new(permits(config.max_splices))),
             verifier,
             effort: Some(Arc::new(Mutex::new(EffortController::new(
                 config.effort_window,
@@ -321,6 +339,11 @@ impl RendezvousRelay {
             .len()
     }
 
+    /// How many sessions are being carried right now. Diagnostic, like [`parked`](Self::parked).
+    pub fn spliced(&self) -> usize {
+        permits(self.config.max_splices) - self.splices.available_permits()
+    }
+
     /// A snapshot of the relay's observable state, for a status dashboard or heartbeat.
     /// Observability only — reading it never affects admission.
     pub fn stats(&self) -> RelayStats {
@@ -331,6 +354,8 @@ impl RendezvousRelay {
             parked: self.parked(),
             admitted: self.admitted.load(Ordering::Relaxed),
             refused: self.refused.load(Ordering::Relaxed),
+            max_splices: self.config.max_splices,
+            spliced: self.spliced(),
             effort_load: self.effort_load(),
             uptime_secs: self.start.elapsed().as_secs(),
         }
@@ -412,6 +437,7 @@ impl RelayConfig {
             effort_window: Duration::from_secs(1),
             effort_target_per_window: u32::MAX,
             splice_timeout: Duration::from_secs(86_400),
+            max_splices: usize::MAX,
         }
     }
 }
@@ -428,6 +454,7 @@ impl Default for RelayConfig {
             effort_window: Duration::from_secs(1),
             effort_target_per_window: 200,
             splice_timeout: Duration::from_secs(300),
+            max_splices: 1024,
         }
     }
 }
@@ -454,12 +481,17 @@ where
     }
 }
 
-/// The current load, in `[0, 1]`, as parked-connections over capacity.
-fn load_of(parked: usize, capacity: usize) -> f64 {
-    if capacity == 0 || capacity == usize::MAX {
+/// How full something is, in `[0, 1]`: parked connections or sessions, over their limit.
+fn load_of(count: usize, limit: usize) -> f64 {
+    if limit == 0 || limit == usize::MAX {
         return 0.0;
     }
-    (parked as f64 / capacity as f64).min(1.0)
+    (count as f64 / limit as f64).min(1.0)
+}
+
+/// The number of permits for `limit`. A semaphore panics if it is given more than it can hold.
+fn permits(limit: usize) -> usize {
+    limit.min(Semaphore::MAX_PERMITS)
 }
 
 /// Run the admission handshake as the server. Returns the cookie carried in the peer's
@@ -469,20 +501,17 @@ fn load_of(parked: usize, capacity: usize) -> f64 {
 /// choosing how it authorizes — [`MODE_POW`] (solve the puzzle) or [`MODE_TOKEN`] (redeem a
 /// capability token, if this relay accepts them).
 async fn admit(
+    relay: &RendezvousRelay,
     gate: &Mutex<Admission>,
-    verifier: Option<&Mutex<Issuer>>,
-    effort: Option<&Mutex<EffortController>>,
-    waiting: &Mutex<Waiting<TcpStream>>,
-    config: RelayConfig,
-    start: Instant,
     stream: &mut TcpStream,
 ) -> Result<(Cookie, Side)> {
-    // Price the challenge by the *stronger* of two load signals, so either can raise it:
-    //  - parking occupancy, which reacts to a flood that fills the map, and
-    //  - the admission-attempt rate, which reacts to a flood that never parks.
+    // Price the challenge by the *strongest* of three load signals, so any can raise it:
+    //  - parking occupancy, which reacts to a flood that fills the map,
+    //  - session occupancy, which reacts to a flood that joins itself to itself, and
+    //  - the admission-attempt rate, which reacts to a flood that does neither.
     // Issuing is still stateless (the effort controller is O(1) state, not per-challenge).
-    let now = start.elapsed();
-    let parked = waiting.lock().expect("map not poisoned").len();
+    let config = relay.config;
+    let now = relay.start.elapsed();
 
     // NOTE: capacity is enforced only at *park* time (in `handle`), never here. `admit` runs
     // before the cookie is known, so it cannot yet tell a *parker* (needs a slot) from a
@@ -493,8 +522,10 @@ async fn admit(
     // Occupancy's contribution to difficulty is capped below the ceiling so that even a full
     // relay stays quick to splice through; the AIMD rate controller supplies the top of the
     // range for an actual flood, and the hard bound is the park-time capacity refusal.
-    let occupancy_load = load_of(parked, config.capacity).min(0.75);
-    let rate_load = match effort {
+    let occupancy_load = load_of(relay.parked(), config.capacity)
+        .max(load_of(relay.spliced(), config.max_splices))
+        .min(0.75);
+    let rate_load = match &relay.effort {
         Some(e) => {
             let mut e = e.lock().expect("effort controller not poisoned");
             e.record_attempt(now);
@@ -541,14 +572,14 @@ async fn admit(
             gate.lock().expect("gate not poisoned").redeem(
                 &returned,
                 &solution,
-                start.elapsed(),
+                relay.start.elapsed(),
             )?;
             Ok((cookie, side))
         }
         MODE_TOKEN => {
             // body = token seed ‖ token output ‖ cookie. The fast path for a pre-authorized
             // client: redeem a valid, unspent capability token in place of solving the puzzle.
-            let verifier = verifier.ok_or(Error::TokensNotAccepted)?;
+            let verifier = relay.verifier.as_ref().ok_or(Error::TokensNotAccepted)?;
             const TOKEN_LEN: usize = SEED_LEN + OUTPUT_LEN;
             if body.len() < TOKEN_LEN {
                 return Err(Error::MalformedAdmission);
@@ -591,15 +622,7 @@ async fn handle(
     // response read, so a stalled peer is dropped rather than accumulated.
     let arrival = match &relay.gate {
         Some(gate) => {
-            let handshake = admit(
-                gate,
-                relay.verifier.as_deref(),
-                relay.effort.as_deref(),
-                &relay.waiting,
-                relay.config,
-                relay.start,
-                &mut stream,
-            );
+            let handshake = admit(&relay, gate, &mut stream);
             match tokio::time::timeout(relay.config.handshake_timeout, handshake).await {
                 Ok(result) => result,
                 Err(_elapsed) => Err(Error::HandshakeTimeout),
@@ -618,10 +641,21 @@ async fn handle(
 
     // Meet whoever is waiting, or wait. One lock covers both, so that two peers arriving at
     // the same moment cannot miss each other.
-    let (mut peer, peer_side) = {
+    let ((mut peer, peer_side), slot) = {
         let mut waiting = relay.waiting.lock().expect("rendezvous map not poisoned");
-        match waiting.take(&cookie, side, is_open) {
-            Some(peer) => peer,
+        // A session needs a slot. Without one, refuse only a peer that could be joined now, and
+        // leave the one it would meet in its place. Waiting takes no slot.
+        let met = match relay.splices.clone().try_acquire_owned() {
+            Ok(slot) => waiting
+                .take(&cookie, side, is_open)
+                .map(|peer| (peer, slot)),
+            Err(_) if waiting.has_someone_for(&cookie, side, is_open) => {
+                return Err(Error::TooManySplices)
+            }
+            Err(_) => None,
+        };
+        match met {
+            Some(met) => met,
             None => {
                 // Nobody to meet: wait, but never past capacity, so a flood cannot grow the
                 // map without bound even if it solves every puzzle. Peers that have left do not
@@ -638,9 +672,9 @@ async fn handle(
         }
     };
 
-    // Tell both that somebody is there, then glue the two together and copy opaque bytes both ways, but bound the splice's lifetime so
-    // an idle-but-open pair cannot be held forever (neither is in the map any more, so no other
-    // bound covers this path). However it ends, both were admitted, so it is not a refusal.
+    // Tell both that somebody is there, then glue the two together and copy opaque bytes both
+    // ways, but bound the splice's lifetime so an idle-but-open pair cannot keep its slot
+    // forever. However it ends, both were admitted, so it is not a refusal.
     let splice = async {
         for (stream, side) in [(&mut stream, side), (&mut peer, peer_side)] {
             if side != Side::Unstated {
@@ -650,6 +684,8 @@ async fn handle(
         copy_bidirectional(&mut stream, &mut peer).await
     };
     let _ = tokio::time::timeout(relay.config.splice_timeout, splice).await;
+    // Before the connections close, so that whoever sees the end finds the slot free.
+    drop(slot);
     Ok(())
 }
 
