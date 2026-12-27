@@ -119,6 +119,19 @@ pub fn flag_with_value(args: &[String], name: &str) -> Result<Option<String>, St
     }
 }
 
+/// Read a `--flag N` argument that sets a limit. A limit of 0 would let nothing through, so it is
+/// an error.
+pub fn limit_from_args(args: &[String], name: &str, default: usize) -> Result<usize, String> {
+    match flag_with_value(args, name)? {
+        None => Ok(default),
+        Some(n) => n
+            .parse()
+            .ok()
+            .filter(|&n| n > 0)
+            .ok_or_else(|| format!("{name} {n:?} is not a number above 0")),
+    }
+}
+
 /// Read **every** value of a repeated `--flag value` argument, in order. Used for a relay pool
 /// (`--rendezvous a --rendezvous b ...`).
 pub fn flags(args: &[String], name: &str) -> Vec<String> {
@@ -498,6 +511,24 @@ mod tests {
             &["--forward", "a:1", "--forward", "b:2"],
         ] {
             assert!(read(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_limit_is_a_number_above_0() {
+        let limit = |given: &[&str]| {
+            let args: Vec<String> = given.iter().map(|s| s.to_string()).collect();
+            limit_from_args(&args, "--most", 64)
+        };
+        assert_eq!(limit(&[]), Ok(64));
+        assert_eq!(limit(&["--most", "1"]), Ok(1));
+        for bad in [
+            &["--most", "0"][..],
+            &["--most", "-1"],
+            &["--most", "many"],
+            &["--most"],
+        ] {
+            assert!(limit(bad).is_err(), "{bad:?}");
         }
     }
 

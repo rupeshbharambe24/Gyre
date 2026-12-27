@@ -6,12 +6,12 @@
 //! under an ID made from a cookie; clients dial in with the same ID; the two then talk through
 //! TLS that this relay cannot read. Every connection must first solve a
 //! server-issued, expiring, single-use, load-scaled proof-of-work before it can park or
-//! splice, and the relay bounds parked count, in-flight handshake count, handshake duration,
-//! and cookie length.
+//! splice, and the relay bounds parked count, session count and duration, in-flight handshake
+//! count, handshake duration, and cookie length.
 //!
 //! ```text
 //! gyre-rendezvous --listen 0.0.0.0:9500 \
-//!                 --capacity 1024 --max-inflight 256 \
+//!                 --capacity 1024 --max-splices 1024 --max-inflight 256 \
 //!                 --ttl-secs 30 --handshake-timeout-secs 10 --max-cookie-len 128 \
 //!                 --stats-secs 5
 //! ```
@@ -24,7 +24,7 @@
 use std::process::ExitCode;
 use std::time::Duration;
 
-use gyre_cli::{flag, flag_or};
+use gyre_cli::{flag, flag_or, limit_from_args};
 use gyre_shield::rendezvous::{RelayConfig, RendezvousRelay};
 use tokio::net::TcpListener;
 
@@ -70,9 +70,10 @@ async fn main() -> ExitCode {
         .unwrap_or(listen);
     println!("gyre-rendezvous guarded relay listening on {bound}");
     println!(
-        "  admission gate: {algo_name} PoW per connection · capacity {} · max-inflight {} · \
+        "  admission gate: {algo_name} PoW per connection · capacity {} · max-splices {} · max-inflight {} · \
          handshake-timeout {:?} · challenge-ttl {:?} · max-cookie {} B",
         config.capacity,
+        config.max_splices,
         config.max_inflight,
         config.handshake_timeout,
         config.ttl,
@@ -108,8 +109,8 @@ async fn main() -> ExitCode {
         }
     }
 
-    // Optional operator heartbeat: report how many connections are currently parked, so a
-    // deployment can watch the capacity bound hold under load without attaching a debugger.
+    // Optional operator heartbeat: report how many connections are parked and how many sessions
+    // are open, so a deployment can watch the bounds hold under load without attaching a debugger.
     if stats_secs > 0 {
         let observer = relay.clone();
         tokio::spawn(async move {
@@ -117,9 +118,11 @@ async fn main() -> ExitCode {
             loop {
                 ticker.tick().await;
                 println!(
-                    "[stats] parked {} / {} · effort load {:.2}",
+                    "[stats] parked {} / {} · sessions {} / {} · effort load {:.2}",
                     observer.parked(),
                     config.capacity,
+                    observer.spliced(),
+                    config.max_splices,
                     observer.effort_load()
                 );
             }
@@ -185,5 +188,6 @@ fn build_config(args: &[String]) -> Result<RelayConfig, String> {
             "--splice-timeout-secs",
             d.splice_timeout.as_secs(),
         )?),
+        max_splices: limit_from_args(args, "--max-splices", d.max_splices)?,
     })
 }

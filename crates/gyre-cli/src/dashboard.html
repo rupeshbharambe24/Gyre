@@ -67,6 +67,8 @@
     <div class="bars">
       <div><p class="k" style="margin-bottom:6px">Parked <span id="parkedlbl" style="color:var(--muted)"></span></p>
         <div class="bar"><span id="parkbar" style="background:var(--grad)"></span></div></div>
+      <div><p class="k" style="margin-bottom:6px">Open sessions <span id="splicedlbl" style="color:var(--muted)"></span></p>
+        <div class="bar"><span id="splicebar" style="background:var(--grad)"></span></div></div>
       <div><p class="k" style="margin-bottom:6px">Effort load <span id="effortlbl" style="color:var(--muted)"></span>
         <span style="color:var(--dim)">· difficulty rises with it</span></p>
         <div class="bar"><span id="effortbar" style="background:linear-gradient(90deg,var(--am),var(--rd))"></span></div></div>
@@ -102,9 +104,12 @@
       $('refused').textContent=s.refused.toLocaleString();
       if(lastRefused!==null){hist.push(Math.max(0,s.refused-lastRefused));if(hist.length>40)hist.shift();drawSpark();}
       lastRefused=s.refused;
-      const pct=s.capacity>0&&s.capacity<1e18?Math.min(100,100*s.parked/s.capacity):0;
-      $('parkbar').style.width=pct+'%';
-      $('parkedlbl').textContent=`${s.parked} / ${s.capacity>=1e18?'∞':s.capacity}`;
+      const pct=(n,max)=>(max>0&&max<1e18?Math.min(100,100*n/max):0)+'%';
+      const of=(n,max)=>`${n} / ${max>=1e18?'∞':max}`;
+      $('parkbar').style.width=pct(s.parked,s.capacity);
+      $('parkedlbl').textContent=of(s.parked,s.capacity);
+      $('splicebar').style.width=pct(s.spliced,s.max_splices);
+      $('splicedlbl').textContent=of(s.spliced,s.max_splices);
       $('effortbar').style.width=(100*s.effort_load)+'%';
       $('effortlbl').textContent=s.effort_load.toFixed(2);
       $('capacity').textContent=s.capacity>=1e18?'∞':s.capacity;

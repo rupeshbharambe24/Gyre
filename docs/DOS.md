@@ -106,6 +106,7 @@ guarded path.
 | Per-frame allocation bound (`MAX_FRAME` = 1 MiB) | **BUILT** | `gyre-net` `read_frame` rejects before allocating |
 | Parked-stream **TTL reaper** (evict idle parks by age) | **BUILT** | `RelayConfig.parked_ttl`; background sweep at half-TTL; test `a_guarded_relay_reaps_a_parked_stream_that_is_never_met` |
 | Splice lifetime timeout | ✅ done | `RelayConfig.splice_timeout` caps a spliced pair's total lifetime (`--splice-timeout-secs`); a stuck splice can't hold the slot forever. It also cuts honest long connections, so raise it for those |
+| Cap on **sessions** carried at once | **BUILT** | `RelayConfig.max_splices` (`--max-splices`, default 1024); `Error::TooManySplices`; tests `a_flood_of_long_sessions_is_bounded`, `whoever_waits_keeps_their_place_while_the_relay_is_full` |
 | Clients joined only to origins | **BUILT** | Each peer states its `Side`; same sides wait in line instead of being joined to each other; test `clients_wait_in_line_and_never_meet_each_other` |
 | Peers that gave up waiting | **BUILT** | Skipped, and not counted when the relay is full. They stay silent until the relay says they are joined, so that it can tell; tests `a_peer_that_hung_up_while_waiting_is_skipped`, `peers_that_hung_up_do_not_fill_the_relay` |
 | Accept errors (too many open files, a peer that resets at once) | **BUILT** | The relay carries on. It used to stop, which cut every session; test `errors_while_accepting_do_not_stop_the_relay` |
@@ -113,7 +114,8 @@ guarded path.
 | Volumetric SYN / link saturation | **NEVER** (D22) | scrubber territory |
 
 > Closed so far: the slowloris **duration** bound, the in-flight **count** bound, the cookie
-> length cap, the **parked-TTL reaper**, and the **splice lifetime timeout**. What remains at
+> length cap, the **parked-TTL reaper**, the **splice lifetime timeout**, and the **session
+> count** bound. What remains at
 > this layer is host/scrubber territory (kernel SYN cookies, volumetric floods) — outside a
 > userland relay's reach by construction.
 
@@ -150,10 +152,21 @@ a memory-hard function with cheap asymmetric verify (**Equi-X**).
 > touches L3/L4.
 
 The rate-aware **AIMD effort controller is now built** (`gyre-shield::effort`): difficulty is
-priced by `max(parking occupancy, admission-attempt rate)`, so a flood that never successfully
-parks still raises it — the occupancy-only signal used to leave it at the floor. **Still
-needed:** per-source/per-identity rate limiting (Tor prop-305 analogue, keyed on the capability
-token, not raw IP).
+priced by `max(parking occupancy, session occupancy, admission-attempt rate)`, so a flood that
+never successfully parks still raises it — the occupancy-only signal used to leave it at the
+floor.
+
+**What the session cap does not do.** It protects the relay and the sessions it already
+carries. It does not keep places free for honest clients: whoever takes every place keeps new
+clients out until `splice_timeout` ends those sessions, and can then do it again. Pricing by
+session occupancy makes that about 170 times dearer, but with the default 1,024 places it is still
+only about 90 million SHA-256 hashes, a second or two on one core. What helps is more relays
+(`--rendezvous` × k), a higher `--max-splices` where the machine allows it, a shorter
+`--splice-timeout-secs`, and the Equi-X puzzle. The cap is global, not per source address: all of
+an origin's sessions come from one address, and an attacker can have many.
+
+**Still needed:** per-source/per-identity rate limiting (Tor prop-305 analogue, keyed on the
+capability token, not raw IP).
 
 **A genuine boundary, not a bug:** the relay splices **opaque bytes** and never parses
 requests, so expensive-query abuse *inside* an admitted session is the origin's job (per-request
@@ -261,8 +274,8 @@ completed this session.
 | ✅ | Parked-TTL reaper | done | `RelayConfig.parked_ttl` + background sweep; test confirmed to discriminate |
 | 3 | Per-source rate limiting | moderate | Deprioritized: blunt per-IP is defeated by spoofing/NAT; F14 delivers the correctly token-keyed version |
 | ✅ | Fix **F14** — bind token issuance to a spent admission | done | One solved puzzle → ≤1 token; `Error::Unauthorized` otherwise; test confirmed to discriminate |
-| 5 | Concurrent-splice count cap | minor | `splice_timeout` bounds how *long* a spliced pair lives; nothing bounds how *many* exist at once |
-| ✅ | Rate-aware AIMD difficulty controller (prop-327) | done | `gyre-shield::effort`; difficulty = max(occupancy, attempt-rate); test confirmed to discriminate |
+| ✅ | Concurrent-splice count cap | done | `RelayConfig.max_splices` bounds how *many* spliced pairs exist at once, as `splice_timeout` bounds how *long* each lives; session occupancy also raises the puzzle. Not an availability guarantee (§3) |
+| ✅ | Rate-aware AIMD difficulty controller (prop-327) | done | `gyre-shield::effort`; difficulty = max(parked occupancy, session occupancy, attempt-rate); test confirmed to discriminate |
 | ✅ | Memory-hard PoW via pure-Rust `equix`/`hashx` | done, operator-selectable | `gyre-shield::pow`: pluggable `PowAlgorithm` trait, `EquixPow` behind `--features equix` (LGPL isolated); SHA-256 stays the MIT default. Threaded through the live gate **and the daemon** — `gyre-rendezvous --pow equix` runs a memory-hard gate, demonstrated across real processes (a client solves Equi-X and is admitted). Algorithm bound into the challenge tag, fail-closed on unsupported (refuses `--pow equix` loudly if not built with the feature). Adversarially reviewed (0 findings) |
 | ✅ | Authenticated cookies | done | Relay matches on `HMAC(cookie, relay)`; TLS 1.3 with a pinned origin key and a per-connection client proof closes the hijack race. Always on |
 | ✅ | Multi-relay pool | done | Origin parks on k relays, client fails over; dilutes a relay flood ~linearly by *k* (`--rendezvous` × k) |

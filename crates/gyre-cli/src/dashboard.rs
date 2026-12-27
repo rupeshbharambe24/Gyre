@@ -75,12 +75,14 @@ fn stats_json(relay: &RendezvousRelay, algo_name: &str) -> String {
     let s = relay.stats();
     format!(
         "{{\"guarded\":{},\"algorithm\":\"{}\",\"capacity\":{},\"max_inflight\":{},\
-         \"parked\":{},\"admitted\":{},\"refused\":{},\"effort_load\":{:.4},\"uptime_secs\":{}}}",
+         \"max_splices\":{},\"parked\":{},\"spliced\":{},\"admitted\":{},\"refused\":{},\"effort_load\":{:.4},\"uptime_secs\":{}}}",
         s.guarded,
         algo_name.replace('"', "'"),
         s.capacity,
         s.max_inflight,
+        s.max_splices,
         s.parked,
+        s.spliced,
         s.admitted,
         s.refused,
         s.effort_load,
